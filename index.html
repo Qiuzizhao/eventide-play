@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050b11">
+<title>时间的尽头 · The End of Time</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MiA2NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWNkM2E0IiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgo8cGF0aCBkPSJNOSA5aDM0TTkgNTVoMzRNMTMgOWMwIDEyIDguNiAxNy42IDEzIDIzLTQuNCA1LjQtMTMgMTEtMTMgMjNtMjYgMGMwLTEyLTguNi0xNy42LTEzLTIzIDQuNC01LjQgMTMtMTEgMTMtMjMiLz4KPHBhdGggZD0iTTI2IDV2NTRNMTYgMTloMjBNMTYgNTFsMTAtMTAgMTAgMTBaIiBvcGFjaXR5PSIuNzIiIHN0cm9rZS13aWR0aD0iLjgiLz4KPGNpcmNsZSBjeD0iMjYiIGN5PSIzMiIgcj0iMjIiIHN0cm9rZS13aWR0aD0iLjg1IiBzdHJva2UtZGFzaGFycmF5PSIyNiAxNy41NTcgMzQgMTcuNTU3IDQzLjExNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjYgMzIpIi8+CjxwYXRoIGQ9Im0yNiAyNyAzLjQgNS0zLjQgNS0zLjQtNVoiIGZpbGw9IiNlY2QzYTQiLz48cGF0aCBkPSJtMjYgMSAxLjYgMi0xLjYgMi0xLjYtMlpNMjYgNTlsMS42IDItMS42IDItMS42LTJaIi8+Cjwvc3ZnPg==">
+<link rel="preload" as="font" type="font/ttf" href="./assets/serif.ttf" crossorigin>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<main>
+<canvas id="world" aria-label="时间的尽头，点击前往，拖动环视"></canvas>
+<div class="shade"></div>
+
+<div id="joystick" aria-label="移动摇杆"><div id="knob"></div></div>
+<button id="jump" aria-label="轻按跳跃，长按飞行">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 12l6-7 6 7M12 5v11"/></svg>
+<span id="tapAction">跳跃</span><span id="holdAction">长按飞行</span>
+</button>
+<header>
+<div class="identity"><img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MiA2NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWNkM2E0IiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgo8cGF0aCBkPSJNOSA5aDM0TTkgNTVoMzRNMTMgOWMwIDEyIDguNiAxNy42IDEzIDIzLTQuNCA1LjQtMTMgMTEtMTMgMjNtMjYgMGMwLTEyLTguNi0xNy42LTEzLTIzIDQuNC01LjQgMTMtMTEgMTMtMjMiLz4KPHBhdGggZD0iTTI2IDV2NTRNMTYgMTloMjBNMTYgNTFsMTAtMTAgMTAgMTBaIiBvcGFjaXR5PSIuNzIiIHN0cm9rZS13aWR0aD0iLjgiLz4KPGNpcmNsZSBjeD0iMjYiIGN5PSIzMiIgcj0iMjIiIHN0cm9rZS13aWR0aD0iLjg1IiBzdHJva2UtZGFzaGFycmF5PSIyNiAxNy41NTcgMzQgMTcuNTU3IDQzLjExNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjYgMzIpIi8+CjxwYXRoIGQ9Im0yNiAyNyAzLjQgNS0zLjQgNS0zLjQtNVoiIGZpbGw9IiNlY2QzYTQiLz48cGF0aCBkPSJtMjYgMSAxLjYgMi0xLjYgMi0xLjYtMlpNMjYgNTlsMS42IDItMS42IDItMS42LTJaIi8+Cjwvc3ZnPg=="><div><h1>时间的尽头</h1><div class="en">THE END OF TIME</div></div></div>
+<nav aria-label="体验设置">
+<button id="reset" aria-label="回到断崖" title="回到断崖 (Home)" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.4"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="1"/></svg></button>
+<button id="sound" title="关闭声音 (M)" aria-label="关闭声音" aria-pressed="true"><svg viewBox="0 0 24 24" class="bars"><path d="M3 10v4"/><path d="M7.5 6v12"/><path d="M12 3v18"/><path d="M16.5 7v10"/><path d="M21 10v4"/><path class="mute" d="M3 21 21 3"/></svg></button>
+<button id="guide" title="操作指南 (H)" aria-label="操作指南"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 1 1 6.6 3c-2.1 1.6-2.6 1.8-2.6 4"/><circle cx="12" cy="19.2" r=".65" fill="currentColor"/></svg></button>
+<button id="full" title="全屏 (F)" aria-label="全屏"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+</nav>
+</header>
+<footer>
+<div class="caption" aria-live="polite">
+<div class="count"><span id="current">01</span><i></i><span class="total">05</span></div>
+<h2 id="chapter">日蚀之海</h2>
+</div>
+<section class="timeline" aria-label="时间线">
+<div class="track" id="track"><div class="ruler"><div id="elapsed"></div></div></div>
+<div class="hints">
+<span>点击前往 · 拖动环视</span><span class="move"><kbd>WASD</kbd> 移动</span><span><kbd>空格</kbd> <b id="actionHint">跳跃 · 长按飞行</b></span>
+</div>
+</section>
+<div class="playback">
+<button id="prev" title="上一幕 (Q)" aria-label="上一幕"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8.5 12 19 19Z"/></svg></button>
+<button id="play" title="暂停游戏 (P)" aria-label="暂停时间"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5h3v14H7zm7 0h3v14h-3z"/></svg></button>
+<button id="next" title="下一幕 (E)" aria-label="下一幕"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10.5 7L5 19Z"/></svg></button>
+</div>
+</footer>
+<svg class="charge" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle id="power" cx="32" cy="32" r="28" pathLength="1"/></svg>
+<dialog id="help">
+<button id="close" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MiA2NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWNkM2E0IiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgo8cGF0aCBkPSJNOSA5aDM0TTkgNTVoMzRNMTMgOWMwIDEyIDguNiAxNy42IDEzIDIzLTQuNCA1LjQtMTMgMTEtMTMgMjNtMjYgMGMwLTEyLTguNi0xNy42LTEzLTIzIDQuNC01LjQgMTMtMTEgMTMtMjMiLz4KPHBhdGggZD0iTTI2IDV2NTRNMTYgMTloMjBNMTYgNTFsMTAtMTAgMTAgMTBaIiBvcGFjaXR5PSIuNzIiIHN0cm9rZS13aWR0aD0iLjgiLz4KPGNpcmNsZSBjeD0iMjYiIGN5PSIzMiIgcj0iMjIiIHN0cm9rZS13aWR0aD0iLjg1IiBzdHJva2UtZGFzaGFycmF5PSIyNiAxNy41NTcgMzQgMTcuNTU3IDQzLjExNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjYgMzIpIi8+CjxwYXRoIGQ9Im0yNiAyNyAzLjQgNS0zLjQgNS0zLjQtNVoiIGZpbGw9IiNlY2QzYTQiLz48cGF0aCBkPSJtMjYgMSAxLjYgMi0xLjYgMi0xLjYtMlpNMjYgNTlsMS42IDItMS42IDItMS42LTJaIi8+Cjwvc3ZnPg==" alt="">
+<h2>操作指南</h2>
+<dl>
+<dt>点击前往</dt><dd>近处踏水，远处自动飞行</dd>
+<dt>环视</dt><dd>拖动画面</dd>
+<dt>自由移动</dt><dd><span class="desktop">按住 WASD 自动加速</span><span class="touch">推动左侧摇杆</span></dd>
+<dt class="key"><span class="desktop">空格</span><span class="touch">右侧按钮</span></dt><dd>轻按跳跃，连按远跃</dd>
+<dt>飞行</dt><dd>长按起飞，松开悬停</dd>
+<dt>空中</dt><dd>轻按落地，长按上升</dd>
+</dl>
+<p>试试点击天空中的时轮，穿过法阵。</p>
+</dialog>
+<div id="loader"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MiA2NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWNkM2E0IiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgo8cGF0aCBkPSJNOSA5aDM0TTkgNTVoMzRNMTMgOWMwIDEyIDguNiAxNy42IDEzIDIzLTQuNCA1LjQtMTMgMTEtMTMgMjNtMjYgMGMwLTEyLTguNi0xNy42LTEzLTIzIDQuNC01LjQgMTMtMTEgMTMtMjMiLz4KPHBhdGggZD0iTTI2IDV2NTRNMTYgMTloMjBNMTYgNTFsMTAtMTAgMTAgMTBaIiBvcGFjaXR5PSIuNzIiIHN0cm9rZS13aWR0aD0iLjgiLz4KPGNpcmNsZSBjeD0iMjYiIGN5PSIzMiIgcj0iMjIiIHN0cm9rZS13aWR0aD0iLjg1IiBzdHJva2UtZGFzaGFycmF5PSIyNiAxNy41NTcgMzQgMTcuNTU3IDQzLjExNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjYgMzIpIi8+CjxwYXRoIGQ9Im0yNiAyNyAzLjQgNS0zLjQgNS0zLjQtNVoiIGZpbGw9IiNlY2QzYTQiLz48cGF0aCBkPSJtMjYgMSAxLjYgMi0xLjYgMi0xLjYtMlpNMjYgNTlsMS42IDItMS42IDItMS42LTJaIi8+Cjwvc3ZnPg==" alt=""><div id="status" role="status">时间的尽头</div></div>
+<div id="toast" role="status"></div>
+</main>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

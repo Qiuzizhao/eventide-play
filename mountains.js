@@ -146,6 +146,56 @@ function coastMap(samples){
   return map;
 }
 
+// The 432px mirror cannot resolve every distant hillside sample. Use a
+// second index stream over the original vertices. Keep the full shoreline,
+// steep folds and tile perimeter so neighbouring LODs join without cracks.
+function mirrorTerrain(geo,bands,remap){
+  const row=size+1,half=size/2,coarse=new Uint8Array(half*half);
+  const pos=geo.attributes.position.array,ids=[];
+  const h=i=>pos[3*(remap[i]-1)+1];
+  const error=(i,d)=>abs(h(i)-.5*(h(i-d)+h(i+d)));
+  for(let z=0;z<size;z+=2)for(let x=0;x<size;x+=2){
+    const c=(z+1)*row+x+1;
+    let dry=true;
+    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+      if(!(h(c+j*row+i)>sea+.5))dry=false;
+    }
+    if(dry&&error(c,row-1)<1.25&&error(c,row+1)<1.25)
+      coarse[(z/2)*half+x/2]=1;
+  }
+  function tri(a,b,c){
+    if(max(h(a),h(b),h(c))>sea)ids.push(remap[a]-1,remap[b]-1,remap[c]-1);
+  }
+  function side(a,b,keep,c){
+    if(keep){tri(a,(a+b)/2,c);tri((a+b)/2,b,c)}
+    else tri(a,b,c);
+  }
+  for(let z=0;z<size;z+=2){
+    const band=bands[z>>3];
+    if(z%8===0)band.mirrorStart=ids.length;
+    for(let x=0;x<size;x+=2){
+      const k=(z/2)*half+x/2,a=z*row+x,b=a+row*2,c=b+2,d=a+2,m=a+row+1;
+      if(!coarse[k]){
+        for(let j=0;j<2;j++)for(let i=0;i<2;i++){
+          const v=a+j*row+i;
+          tri(v,v+row,v+1);tri(v+1,v+row,v+row+1);
+        }
+        continue;
+      }
+      const left=x===0||!coarse[k-1],right=x===size-2||!coarse[k+1];
+      const top=!coarse[k-half],bottom=!coarse[k+half];
+      if(left||right||top||bottom){
+        side(a,b,left,m);side(b,c,bottom,m);side(c,d,right,m);side(d,a,top,m);
+      }else{tri(a,b,d);tri(d,b,c)}
+    }
+    band.mirrorEnd=ids.length;
+  }
+  const mirror=new THREE.BufferGeometry();
+  for(const [name,attr] of Object.entries(geo.attributes))mirror.setAttribute(name,attr);
+  mirror.boundingBox=geo.boundingBox;
+  return mirror.setIndex(ids);
+}
+
 export function makeMountains(scene,u){
   const samples=relief(),meshes=[];
   if(u.coast)u.coast.value=coastMap(samples);
@@ -292,6 +342,12 @@ export function makeMountains(scene,u){
         gl_FragColor=vec4(grade(col),reveal);
       }`
   });
+  // Fully solid ridges can write depth before the costly ocean and sky
+  // fragments. Preserve the original blended pass along the camera boom
+  // and throughout the opening dissolve.
+  const solid=new THREE.ShaderMaterial({
+    uniforms:mat.uniforms,vertexShader:mat.vertexShader,fragmentShader:mat.fragmentShader
+  });
   const horizon=new Float32Array(samples.length);
   for(let k=0;k<samples.length;k++){
     const col=k%stride,dx=-(x0+col*step)*.0026;
@@ -310,10 +366,14 @@ export function makeMountains(scene,u){
   }
   for(let rz=0;rz<depth;rz+=size)for(let rx=0;rx<width;rx+=size){
     remap.fill(0);used=n=0;
-    for(let j=0;j<size;j++)for(let i=0;i<size;i++){
-      const k=(rz+j)*stride+rx+i,a=j*row+i;
-      if(max(samples[k],samples[k+1],samples[k+stride])>sea){vertex(a);vertex(a+row);vertex(a+1)}
-      if(max(samples[k+stride+1],samples[k+1],samples[k+stride])>sea){vertex(a+1);vertex(a+row);vertex(a+row+1)}
+    const bands=[];
+    for(let j=0;j<size;j++){
+      if(j%8===0)bands.push({start:n,box:new THREE.Box3()});
+      for(let i=0;i<size;i++){
+        const k=(rz+j)*stride+rx+i,a=j*row+i;
+        if(max(samples[k],samples[k+1],samples[k+stride])>sea){vertex(a);vertex(a+row);vertex(a+1)}
+        if(max(samples[k+stride+1],samples[k+1],samples[k+stride])>sea){vertex(a+1);vertex(a+row);vertex(a+row+1)}
+      }
     }
     if(!used)continue;
     const pos=new Float32Array(used*3),norm=new Float32Array(used*3),weather=new Float32Array(used*3);
@@ -339,7 +399,21 @@ export function makeMountains(scene,u){
     // difference between the CPU frustum and the GPU's float projection.
     geo.computeBoundingBox();
     geo.boundingBox.expandByScalar(.01);
+    const point=new THREE.Vector3();
+    for(let i=0;i<bands.length;i++){
+      const band=bands[i];
+      band.end=bands[i+1]?.start??n;
+      for(let j=band.start;j<band.end;j++){
+        band.box.expandByPoint(point.fromArray(pos,indices[j]*3));
+      }
+      band.box.expandByScalar(.01);
+    }
     const mesh=new THREE.Mesh(geo,mat);mesh.name='海蚀山脊';mesh.renderOrder=-10;
+    mesh.userData.mirror=mirrorTerrain(geo,bands,remap);
+    mesh.userData.bands=bands.filter(b=>b.end>b.start);
+    mesh.frustumCulled=false; // The tighter box tests below handle both cameras.
+    // Restore full picking geometry immediately after each view.
+    mesh.onAfterRender=()=>{mesh.geometry=geo;geo.setDrawRange(0,Infinity)};
     mesh.matrixAutoUpdate=false;
     scene.add(mesh);meshes.push(mesh);
   }
@@ -347,10 +421,58 @@ export function makeMountains(scene,u){
   // Test the actual box separately for the mirror and main view. Keep the
   // full geometry in the raycaster and terrain queries.
   const view=new THREE.Frustum(),vp=new THREE.Matrix4(),before=scene.onBeforeRender;
+  const boom=new THREE.Box3(),axis=new THREE.Vector3(),corner=new THREE.Vector3();
   scene.onBeforeRender=function(renderer,world,camera){
     before.apply(this,arguments);
     view.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
-    for(const mesh of meshes)mesh.visible=mat.visible&&view.intersectsBox(mesh.geometry.boundingBox);
+    const opaque=mat.visible&&u.terrainMix.value===1;
+    let horizonDepth=Infinity;
+    if(opaque){
+      // The shader projects a .91 m half-body and a .93 m feather
+      // around the segment from the actual eye to the traveler's chest.
+      boom.min.copy(u.feet.value);boom.min.y+=.94;
+      boom.max.copy(boom.min);
+      boom.expandByPoint(u.eyePosition.value).expandByScalar(1.86);
+      // The depth-only eclipse is drawn after the sky. Leave any tile
+      // potentially behind its near tangent plane in the original pass.
+      if(camera.layers.isEnabled(0)){
+        const a=u.altitude.value;
+        axis.set(0,3.8+460*Math.sin(a),22-460*Math.cos(a)).sub(camera.position);
+        horizonDepth=axis.length()-454*u.scale.value-.1;
+        axis.normalize();
+        horizonDepth+=axis.dot(camera.position);
+      }
+    }
+    for(const mesh of meshes){
+      const geo=mesh.geometry,box=geo.boundingBox;
+      mesh.visible=mat.visible&&view.intersectsBox(box);
+      if(!mesh.visible)continue;
+      let early=opaque&&!boom.intersectsBox(box);
+      if(early&&horizonDepth!==Infinity){
+        const {min,max}=box;
+        corner.set(axis.x<0?min.x:max.x,axis.y<0?min.y:max.y,axis.z<0?min.z:max.z);
+        early=corner.dot(axis)<horizonDepth;
+      }
+      mesh.material=early?solid:mat;
+      mesh.renderOrder=early?.25:-10;
+      // Clip the ordered index stream without rebuilding or uploading
+      // indices. The main camera and water reflection use separate ranges.
+      const bands=mesh.userData.bands;
+      let lo=0,hi=bands.length-1;
+      while(lo<=hi&&!view.intersectsBox(bands[lo].box))lo++;
+      if(lo>hi){mesh.visible=false;continue}
+      while(hi>lo&&!view.intersectsBox(bands[hi].box))hi--;
+      const data=mesh.userData;
+      if(!camera.layers.isEnabled(0)){
+        data.distant=box.distanceToPoint(camera.position)>(data.distant?105:125);
+        if(data.distant){
+          mesh.geometry=data.mirror;
+          mesh.geometry.setDrawRange(bands[lo].mirrorStart,bands[hi].mirrorEnd-bands[lo].mirrorStart);
+          continue;
+        }
+      }
+      geo.setDrawRange(bands[lo].start,bands[hi].end-bands[lo].start);
+    }
   };
   return {height,nearby,nearSurface,meshes,material:mat};
 }

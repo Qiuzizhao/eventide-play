@@ -101,6 +101,7 @@ export function makeCliff() {
   // their tilt by the bedding plane; sink each lower half into the surface.
   const stones = [0, 1].map(detail => new THREE.IcosahedronGeometry(1, detail));
   const local = new THREE.Vector3(), euler = new THREE.Euler();
+  const chips=new Set();
   function slab(x, z, radius, thickness, depth) {
     const start = positions.length / 3;
     const source = stones[+(radius > .27)].attributes.position;
@@ -120,6 +121,7 @@ export function makeCliff() {
         .multiplyScalar(scale).multiply({ x: radius, y: thickness, z: depth }).applyEuler(euler);
       positions.push(x + local.x, base + local.y, z + local.z);
       rock.push(.21 + .79 * smooth(v, -.25, .64), tone * (.67 + .33 * v), 1);
+      if(radius<.08)chips.add(start+i);
       indices.push(start + i);
     }
   }
@@ -139,6 +141,20 @@ export function makeCliff() {
   geometry.setAttribute('rock', new THREE.Float32BufferAttribute(rock, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
+  // Calculate shoreline normals with the full neighbourhood first. The
+  // shader and height lookup both reject faces wholly below low tide.
+  const p=geometry.attributes.position.array;
+  let dry=0;
+  const gravel=[];
+  for(let i=0;i<indices.length;i+=3){
+    const a=indices[i],b=indices[i+1],c=indices[i+2];
+    if(max(p[3*a+1],p[3*b+1],p[3*c+1])< -6.51)continue;
+    if(chips.has(a)){gravel.push(a,b,c);continue}
+    indices[dry++]=a;indices[dry++]=b;indices[dry++]=c;
+  }
+  indices.length=dry;
+  for(const i of gravel)indices.push(i);
+  geometry.setIndex(indices);
   group.userData.height=cliffHeight(geometry);
 
   const bytes = new Uint8Array(256 * 256);
@@ -190,6 +206,15 @@ export function makeCliff() {
       }`
   });
   const mesh = new THREE.Mesh(geometry, material);
+  // Keep the full surface for picking and physics. Only omit subpixel
+  // scree when the whole shelf is distant, per camera.
+  mesh.onBeforeRender=(renderer,scene,camera)=>{
+    const height=renderer.getRenderTarget()?.height??renderer.domElement.height;
+    const focal=.5*height*camera.projectionMatrix.elements[5];
+    const far=camera.position.length()>10+.12*focal;
+    geometry.setDrawRange(0,far?dry:Infinity);
+  };
+  mesh.onAfterRender=()=>geometry.setDrawRange(0,Infinity);
   mesh.name = '玄武岩';
   group.add(mesh);
   return group;

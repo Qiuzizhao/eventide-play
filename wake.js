@@ -101,10 +101,9 @@ export function makeWake(scene, u) {
   // Water running fans the sheets sideways, a hard landing opens a full crown.
   const sheetCount=10;
   const sheets=new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1,1,112,8));
-  sheets.instanceCount=sheetCount;
+  sheets.instanceCount=0;
   const foot=buffer(sheets,'foot',sheetCount,4,true);
   const push=buffer(sheets,'push',sheetCount,4,true);
-  let nextSheet=0, sheetEnd=0;
   const crown=attach(new THREE.Mesh(sheets,shader(`
     uniform float now;
     attribute vec4 foot,push;
@@ -159,12 +158,17 @@ export function makeWake(scene, u) {
     }`)),'浪冠');
   crown.visible=false;
   function sheet(x,y,z,force,drag){
-    const i=nextSheet++%sheetCount;
+    // Keep live sheets in birth order. Expired slots used to process a
+    // full 112 x 8 mesh each even though the shader clipped every vertex.
+    if(sheets.instanceCount===sheetCount){
+      for(const attr of [foot,push])attr.array.copyWithin(0,4);
+      sheets.instanceCount--;
+    }
+    const i=sheets.instanceCount++;
     const life=drag>0?.36+.094*force:.56+.125*force;
     foot.setXYZW(i,x,y,z,now.value);
     push.setXYZW(i,-dx*drag,-dz*drag,life,force);
     foot.needsUpdate=push.needsUpdate=true;
-    sheetEnd=max(sheetEnd,now.value+life);
   }
 
   const capacity = 2304, points = new THREE.BufferGeometry();
@@ -286,8 +290,8 @@ export function makeWake(scene, u) {
     for(const attr of [wave,push]){
       attr.array.fill(0);attr.needsUpdate=true;
     }
-    head=carry=energy=trailEnd=sheetEnd=ringEnd=sprayEnd=0;
-    nextRing=nextSheet=nextDrop=nextFront=now.value=dx=0;dz=-1;
+    head=carry=energy=trailEnd=ringEnd=sprayEnd=0;
+    nextRing=sheets.instanceCount=nextDrop=nextFront=now.value=dx=0;dz=-1;
     uploaded=0;points.setDrawRange(0,0);
     lines.visible=ripples.visible=crown.visible=spray.visible=false;
   }
@@ -299,7 +303,17 @@ export function makeWake(scene, u) {
       wave.z=.88*radius*(.08+f*(1.47-.55*f));
       wave.w=(1-f)**1.65*min(1.94,radius*.34);
     }
-    crown.visible=t<sheetEnd;
+    let live=0;
+    for(let i=0;i<sheets.instanceCount;i++){
+      if(t-foot.getW(i)>=push.getZ(i))continue;
+      if(i!==live){
+        foot.copyAt(live,foot,i);push.copyAt(live,push,i);
+        foot.needsUpdate=push.needsUpdate=true;
+      }
+      live++;
+    }
+    sheets.instanceCount=live;
+    crown.visible=live>0;
     const horizontal=hypot(v.x,v.z), speed=hypot(horizontal,v.y);
     if(horizontal>.05){dx=v.x/horizontal;dz=v.z/horizontal;}
     const skim=water&&p.y<sea+.62&&p.y>sea-.4;

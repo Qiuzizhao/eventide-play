@@ -236,7 +236,7 @@ function resize(){
   u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(3200000/(w*h)))*perf;
   renderer.setPixelRatio(u.dpr.value);renderer.setSize(w,h,false);
 }
-let sampleTime=0,frames=0;
+let sampleTime=0,frames=0,underLoad=false;
 const chargeRing=$('.charge'),powerMeter=$('#power');
 const eyeAtStart=new THREE.Vector3(0,3.8,22.);
 const blend=(a,b,c,d,e)=>a*moods[0]+b*moods[1]+c*moods[2]+d*moods[3]+e*moods[4];
@@ -254,6 +254,9 @@ function animate(now){
     sampleTime+=real;frames++;
     if(sampleTime>2.8){
       const fps=frames/sampleTime;sampleTime=0;frames=0;
+      // Use observed frame times, including on systems where WebGL
+      // conceals the adapter model. Avoid oscillation near the threshold.
+      underLoad=fps<48||(underLoad&&fps<56);
       const newPerf=clamp(perf*(fps<31?.84:fps>54?1.045:1),.58,1);
       if(Math.abs(perf-newPerf)>.014){perf=newPerf;resize()}
     }
@@ -304,8 +307,9 @@ function animate(now){
   u.terrainMix.value=Math.max(smooth(feet.length(),1.8,12),smooth(camera.position.distanceTo(eyeAtStart),7,18));
   // The opening matte covers the entire relief. Keep its meshes pickable.
   peaks.material.visible=u.terrainMix.value>=.002;
-  orrery.update(gameDt,camera);
-  atmosphere.reflect(renderer,scene,camera);
+  orrery.update(gameDt,camera,canvas.height,atmosphere.mirrorHeight);
+  const settled=active&&moods[index]>.99999&&flash+warp<.00001&&explorer.velocity.lengthSq()<.0001;
+  atmosphere.reflect(renderer,scene,camera,now,settled&&(underLoad||perf<1));
   radiance.render(camera,gameDt,explorer);
 }
 async function init(){

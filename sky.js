@@ -52,9 +52,31 @@ export async function makeSky(shared) {
   });
   const projection=new THREE.Matrix4();
   const aim=new THREE.Vector3(), oldClear=new THREE.Color();
+  // The eclipse basis is constant over a whole view. Compute it twice
+  // per frame instead of reconstructing it for every sky and water pixel.
+  const skyFrame=new THREE.Matrix4(),seaFrame=new THREE.Matrix4();
+  const sight=new THREE.Vector3(),right=new THREE.Vector3(),up=new THREE.Vector3();
+  const origin=new THREE.Vector3(0,3.8,22),seaEye=new THREE.Vector3();
+  function eclipseFrame(frame,eye){
+    sight.subVectors(core,eye);
+    const distance=Math.max(.01,sight.length()),r=460*shared.scale.value;
+    sight.divideScalar(distance);
+    if(Math.abs(sight.y)>.998)up.set(0,0,1);else up.set(0,1,0);
+    right.crossVectors(sight,up).normalize();up.crossVectors(right,sight);
+    const limb=Math.sqrt(Math.max(.014*r*r,distance*distance-r*r));
+    const apparent=r/THREE.MathUtils.lerp(limb,distance,THREE.MathUtils.smoothstep(distance,2*r,4.2*r));
+    const angle=shared.slant.value*THREE.MathUtils.clamp(sight.z*4,-1,1);
+    const s=Math.sin(angle),c=Math.cos(angle);
+    frame.set(
+      c*right.x-s*up.x,s*right.x+c*up.x,sight.x,apparent,
+      c*right.y-s*up.y,s*right.y+c*up.y,sight.y,Math.min(.42,.067/apparent),
+      c*right.z-s*up.z,s*right.z+c*up.z,sight.z,THREE.MathUtils.smoothstep(eye.distanceTo(origin),9,70),
+      0,0,0,1
+    );
+  }
   const mat = new THREE.ShaderMaterial({
     depthWrite:false, depthTest:true,
-    uniforms: {...shared, spectrum:{value:oceanSpectrum()},reflected:{value:target.texture},reflectVP:{value:projection}, fjord:{value:fjord}, corona:{value:light}},
+    uniforms: {...shared,skyFrame:{value:skyFrame},seaFrame:{value:seaFrame},spectrum:{value:oceanSpectrum()},reflected:{value:target.texture},reflectVP:{value:projection}, fjord:{value:fjord}, corona:{value:light}},
     vertexShader:`
       varying vec2 screen;
       void main(){screen=position.xy;gl_Position=vec4(position.xy,1.,1.);}
@@ -68,6 +90,7 @@ export async function makeSky(shared) {
     #else
       varying vec2 screen;
     #endif
+    uniform mat4 skyFrame,seaFrame;
     uniform vec3 feet,eyePosition;
     uniform sampler2D fjord,corona,noiseMap,coast;
     uniform float aspect,lens,t,warp,pulse,age,scale,slant,altitude;
@@ -90,18 +113,10 @@ export async function makeSky(shared) {
       return mix(c,v*vec3(1.15,1.03,.98)+lum*vec3(.22,.14,.13),mood.w);
     }
     // Camera-facing basis of the event horizon.
-    vec3 gravity(vec3 ray,vec3 backdrop,vec3 eye) {
-      vec3 aim=vec3(0.,sin(altitude),-cos(altitude));
-      vec3 offset=vec3(0.,3.8,22.)+460.*aim-eye;
-      float distanceToCore=max(.01,length(offset));
-      aim=offset/distanceToCore;
-      vec3 axis=normalize(cross(aim,abs(aim.y)>.998?vec3(0.,0.,1.):vec3(0.,1.,0.)));
-      float R=460.*scale;
-      float apparent=R/mix(distanceToCore,sqrt(max(.014*R*R,distanceToCore*distanceToCore-R*R)),1.-smoothstep(2.*R,4.2*R,distanceToCore));
-      float front=dot(ray,aim);
-      if(front<min(.42,.067/apparent))return backdrop;
-      vec2 p=vec2(dot(ray,axis),dot(ray,cross(axis,aim)))/(front*apparent);
-      p=rotation(slant*clamp(aim.z*4.,-1.,1.))*p;
+    vec3 gravity(vec3 ray,vec3 backdrop,mat4 basis) {
+      float front=dot(ray,basis[2].xyz);
+      if(front<basis[3].y)return backdrop;
+      vec2 p=vec2(dot(ray,basis[0].xyz),dot(ray,basis[1].xyz))/(front*basis[3].x);
       float r=length(p);
       if(r>=6.5)return backdrop;
       float a=atan(p.y,p.x);
@@ -140,7 +155,7 @@ export async function makeSky(shared) {
       emission=mix(emission,dawn+flame*.29,mood.w);
       base+=mood.w*(1.-mask)*vec3(.68,.53,.31);
       if(warp>0.)emission+=vec3(1.,.77,.48)*(.44*gauss((r-1.-warp*2.5)*22.)+.18*exp(-.6*r))*warp;
-      return mix(backdrop,base+emission,k*mix(smoothstep(-.016,.065,ray.y),1.,smoothstep(9.,70.,distance(eye,vec3(0.,3.8,22.)))));
+      return mix(backdrop,base+emission,k*mix(smoothstep(-.016,.065,ray.y),1.,basis[3].z));
     }
     vec3 atmosphere(vec3 ray){
       float lon=atan(ray.x,-ray.z);
@@ -215,8 +230,7 @@ export async function makeSky(shared) {
       float facing=clamp(dot(-d,normal),.0,1.);
       vec3 rd=reflect(d,normal);
       rd.y=abs(rd.y);
-      vec3 eye=vec3(cameraPosition.x,-13.-cameraPosition.y,cameraPosition.z);
-      vec3 reflection=gravity(rd,atmosphere(rd),eye);
+      vec3 reflection=gravity(rd,atmosphere(rd),seaFrame);
       // Reproject in camera space so the ripples also work looking sideways.
       vec3 flatRay=vec3(d.x,-d.y,d.z);
       vec4 m=reflectVP*vec4(mix(flatRay,rd,.255-.214*imprint),0.);
@@ -241,7 +255,7 @@ export async function makeSky(shared) {
       vec3 oceanTint=mix(grade(body),body*vec3(.52,1.27,1.63),mood.x);
       vec3 sea=mix(oceanTint,reflection*vec3(.90,.97,1.),fresnel);
       // Each facet can catch the core, the wider halo, or both.
-      vec3 source=normalize(vec3(0.,3.8,22.)+460.*vec3(0.,sin(altitude),-cos(altitude))-eye);
+      vec3 source=seaFrame[2].xyz;
       float alignment=clamp(dot(rd,source),0.,1.);
       float shine=pow(alignment,420.)*.58+pow(alignment,4100.)*2.55;
       float glow=pow(alignment,39.)*.19;
@@ -281,7 +295,7 @@ export async function makeSky(shared) {
       float along=dot(rd,toCore);
       if(cameraPosition.y>9. && along>0. && along<length(surfacePoint-cameraPosition)){
         float weight=smoothstep(9.,39.,cameraPosition.y);
-        col=mix(col,gravity(rd,col,cameraPosition),weight);
+        col=mix(col,gravity(rd,col,skyFrame),weight);
       }
       gl_FragColor=vec4(col+.023*(grain(gl_FragCoord.xy)-.5),1.);
     }
@@ -298,7 +312,7 @@ export async function makeSky(shared) {
       }
       st*=1.-.032*warp*dot(st,st);
       vec3 rd=normalize(vec3(st*lens,-1.)*mat3(viewMatrix));
-      vec3 col=gravity(rd,atmosphere(normalize(vec3(rd.x,max(.00001,rd.y),rd.z))),cameraPosition);
+      vec3 col=gravity(rd,atmosphere(normalize(vec3(rd.x,max(.00001,rd.y),rd.z))),skyFrame);
       if(pulse>0.)col+=band*vec3(.22,.16,.09)*gauss(wave*28.);
       col+=.023*(grain(gl_FragCoord.xy)-.5);
       gl_FragColor=vec4(col,1.);
@@ -340,6 +354,7 @@ export async function makeSky(shared) {
         if(hasTides&&distance(p,feet.xz)<22.){
           for(int i=0;i<6;i++){
             vec4 event=tides[i];
+            if(event.w==0.)continue;
             vec2 delta=p-event.xy;
             float radius=length(delta);
             float h=radius-event.z;
@@ -356,9 +371,17 @@ export async function makeSky(shared) {
   // The water grid moves with the camera in XZ. Intersect its strips with
   // the four side planes in camera-relative world space. A continuous span
   // per strip keeps all visible cells in one draw, with their original diagonals.
-  const cells=224,band=4,grid=new THREE.PlaneGeometry(2,2,cells,cells);
+  // Each swell is exactly zero beyond 88 m. Preserve every sample in the
+  // central 118 m in each direction (also covers the 22 m splash patch
+  // at maximum camera distance). Farther away the surface is planar and
+  // the fragment shader still evaluates all three wave bands per pixel.
+  const cells=140,band=4,grid=new THREE.PlaneGeometry(2,2,cells,cells);
   const edge=new Float64Array(cells+1),source=grid.index.array;
   const strips=new Uint16Array(source.length);
+  const coord=i=>(i<14?i*4:i>126?168+(i-126)*4:i+42)/112-1;
+  for(let j=0,k=0;j<=cells;j++)for(let i=0;i<=cells;i++){
+    grid.attributes.position.setXY(k++,coord(i),-coord(j));
+  }
   for(let i=0;i<=cells;i++){
     const a=grid.attributes.position.getX(i);
     edge[i]=a*(12+3600*a**4);
@@ -427,18 +450,37 @@ export async function makeSky(shared) {
     }
     return grid.drawRange.count>0;
   }
-  const reflect=(renderer,scene,camera)=>{
+  const previousEye=new THREE.Vector3(),previousRotation=new THREE.Quaternion();
+  let lastMirror=-Infinity;
+  const reflect=(renderer,scene,camera,now,allowReuse)=>{
     camera.updateMatrixWorld();
     const altitude=shared.altitude.value;
     core.set(0,3.8+460*Math.sin(altitude),22-460*Math.cos(altitude));
-    disk.visible=core.distanceToSquared(camera.position)<365*365;
+    eclipseFrame(skyFrame,camera.position);
+    const distanceSq=core.distanceToSquared(camera.position);
+    disk.visible=distanceSq<365*365;
+    horizon.geometry=distanceSq<(shared.scale.value*1800)**2?nearHorizon:farHorizon;
     horizon.geometry.boundingSphere.center.copy(core);
     horizon.geometry.boundingSphere.radius=454*shared.scale.value+.01;
     const tides=seaMat.uniforms.hasTides.value=shared.tides.value.some(wave=>wave.w>0);
     sea.visible=visibleGrid(camera,tides);
-    if(!sea.visible)return;
-    mirror.position.copy(camera.position);
-    mirror.position.y=-13-camera.position.y;
+    if(!sea.visible){lastMirror=-Infinity;return}
+    seaEye.copy(camera.position);seaEye.y=-13-seaEye.y;
+    eclipseFrame(seaFrame,seaEye);
+    // When GPU time is scarce, a settled camera can reuse one reflection.
+    // Waves, ripples, sky and main-view animation still advance every frame.
+    // Never reuse during a camera move, zoom, impact or chapter transition.
+    if(allowReuse&&now-lastMirror<=34&&!tides&&shared.pulse.value===0&&
+       camera.position.distanceToSquared(previousEye)<1e-8&&
+       Math.abs(camera.quaternion.dot(previousRotation))>1-1e-10&&
+       camera.projectionMatrix.equals(mirror.projectionMatrix)){
+      lastMirror=-Infinity;
+      return;
+    }
+    previousEye.copy(camera.position);
+    previousRotation.copy(camera.quaternion);
+    lastMirror=now;
+    mirror.position.copy(seaEye);
     camera.getWorldDirection(aim);aim.y*=-1;
     mirror.lookAt(aim.add(mirror.position));
     mirror.projectionMatrix.copy(camera.projectionMatrix);
@@ -455,7 +497,8 @@ export async function makeSky(shared) {
   };
   // The sky and ocean already contain the lensed image. Deposit just its
   // spherical depth before drawing the transparent peaks and orbital dust.
-  const horizon=new THREE.Mesh(new THREE.SphereGeometry(1,96,64),new THREE.ShaderMaterial({
+  const farHorizon=new THREE.SphereGeometry(1,64,40),nearHorizon=new THREE.SphereGeometry(1,96,64);
+  const horizon=new THREE.Mesh(farHorizon,new THREE.ShaderMaterial({
     uniforms:mat.uniforms,colorWrite:false,depthWrite:true,
     vertexShader:`
       uniform float altitude,scale;
@@ -467,12 +510,13 @@ export async function makeSky(shared) {
     fragmentShader:'void main(){gl_FragColor=vec4(0.);}'
   }));
   const core=new THREE.Vector3();
-  horizon.geometry.boundingSphere=new THREE.Sphere();
+  farHorizon.boundingSphere=nearHorizon.boundingSphere=new THREE.Sphere();
   horizon.renderOrder=2;
   sky.add(horizon);
   // Close to the dark sun the thin annulus resolves into a rotating field of
   // filaments. Its plane and orbiting particles share a world-space centre.
-  const disk=new THREE.Mesh(new THREE.RingGeometry(.98,3.82,224,12),new THREE.ShaderMaterial({
+  // Both orbit and world position vary linearly across this flat annulus.
+  const disk=new THREE.Mesh(new THREE.RingGeometry(.98,3.82,224,1),new THREE.ShaderMaterial({
     uniforms:mat.uniforms,side:THREE.DoubleSide,depthWrite:false,transparent:true,
     blending:THREE.AdditiveBlending,forceSinglePass:true,
     vertexShader:`
@@ -515,5 +559,5 @@ export async function makeSky(shared) {
       }`
   }));
   disk.frustumCulled=false;disk.renderOrder=3;sky.add(disk);
-  return {sky,sea,reflect};
+  return {sky,sea,reflect,mirrorHeight:target.height};
 }

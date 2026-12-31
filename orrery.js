@@ -23,7 +23,7 @@ function engraving(detail){
     index.push(k,k+1,k+2,k+1,k+3,k+2);
   }
   function arc(r,a=0,b=TAU,w=.005,l=.85,cx=0,cy=0){
-    const n=ceil(abs(b-a)*Math.max(6,Math.sqrt(r)*detail));
+    const n=ceil(abs(b-a)*Math.max(detail<16?2.5:detail<30?3.5:6,Math.sqrt(r)*detail));
     let p;
     for(let i=0;i<=n;i++){
       const q=at(a+(b-a)*i/n,r);
@@ -563,6 +563,11 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
   const rimRadius={clock:1.424,orbit:1.335,compass:.98,moon:1.354,prism:.881}[kind];
   const uniforms={mood:u.mood,grain:u.noiseMap,rimRadius:{value:rimRadius}};
   const strokes=mergeStrokes(markings(kind,detail,side));
+  // The maximum radial error of a chord is about 1/(8*detail²) in
+  // dial space. Keep every stroke, glyph and independent animation.
+  // Share the same vertex buffers between both views at each scale.
+  const fine=strokes,far=mergeStrokes(markings(kind,lead?24:10,side));
+  const distant=mergeStrokes(markings(kind,lead?14:7,side));
   const fire=lightField(uniforms);
   // The sea and main camera use different instance lists. Only the small
   // pose/state buffers are per-view; the engraved vertices are shared.
@@ -576,16 +581,19 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
     const field=new THREE.InstancedMesh(plane,fire,count);
     field.name='火环';field.renderOrder=4;
     field.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    const g=new THREE.InstancedBufferGeometry();
-    g.setAttribute('position',strokes.position);
-    g.setAttribute('stroke',strokes.stroke);
-    g.setIndex(strokes.index);g.setAttribute('sealData',ink);
-    const marks=new THREE.Mesh(g,engravedGold({...uniforms,poses:{value:poses}},count));
+    const levels=[fine,far,distant].map(data=>{
+      const g=new THREE.InstancedBufferGeometry();
+      g.setAttribute('position',data.position);
+      g.setAttribute('stroke',data.stroke);
+      g.setIndex(data.index);g.setAttribute('sealData',ink);
+      return g;
+    });
+    const marks=new THREE.Mesh(levels[0],engravedGold({...uniforms,poses:{value:poses}},count));
     marks.name='时轮刻纹';marks.renderOrder=6;
     for(const mesh of [field,marks]){
       mesh.frustumCulled=false;mesh.layers.set(layer);scene.add(mesh);
     }
-    return {state,ink,poses,field,marks};
+    return {state,ink,poses,field,marks,levels,lod:0,pixels:0};
   }
   const direct=view(0),mirror=view(1);
   const perSeal=lead?2500:430,sparks=sparkStream(uniforms,count,perSeal);
@@ -606,13 +614,20 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
     if(mirrorSlot>=0)matrix.toArray(mirror.poses,(mirrorSlot*5+layer)*16);
   }
   function finish(view,n,engraved){
+    // Use the largest visible dial in the batch, with hysteresis around
+    // both boundaries so hovering on a threshold cannot cause flicker.
+    const mid=lead?335:72,low=lead?115:32;
+    const size=view.pixels;
+    view.lod=size>mid*(view.lod===0?.85:1)?0:size>low*(view.lod<2?.85:1)?1:2;
+    view.marks.geometry=view.levels[view.lod];
     view.field.visible=n>0;view.marks.visible=engraved>0;
     view.field.count=n;view.marks.geometry.instanceCount=engraved;
     if(n)view.field.instanceMatrix.needsUpdate=view.state.needsUpdate=true;
     if(engraved)view.ink.needsUpdate=true;
   }
   const bounds=new THREE.Sphere();
-  function update(dt,frustum,wave){
+  function update(dt,frustum,wave,mainFocal,mirrorFocal){
+    direct.pixels=mirror.pixels=0;
     const narrow=THREE.MathUtils.smoothstep(1.31-u.aspect.value,0,.86);
     const lerp=THREE.MathUtils.lerp,m=u.mood.value;
     let crossed=false,visible=0,frontCount=0,mirrorCount=0,frontInk=0,mirrorInk=0;
@@ -692,10 +707,17 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
         place(seal,root,.088,lunar?.24*sin(a*.57)-.32:-a*.27,1+.08*near);
         place(heart,root,.121,lunar?.24*sin(a*.57)-.32:prism?.1*sin(a):a*.44,breathing);
       }
-      if(frontSlot>=0&&strokesInView(frustum.planes,direct.poses,frontSlot,strokes.radiiSq,false))
+      const nearPlane=frustum.planes[5];
+      if(frontSlot>=0&&strokesInView(frustum.planes,direct.poses,frontSlot,strokes.radiiSq,false)){
+        const depth=nearPlane.distanceToPoint(root.position)-radius*2;
+        direct.pixels=Math.max(direct.pixels,mainFocal*radius/Math.max(.01,depth));
         direct.ink.setXYZW(frontInk++,t,pulse,spin,power);
-      if(mirrorSlot>=0&&strokesInView(frustum.planes,mirror.poses,mirrorSlot,strokes.radiiSq,true))
+      }
+      if(mirrorSlot>=0&&strokesInView(frustum.planes,mirror.poses,mirrorSlot,strokes.radiiSq,true)){
+        const depth=nearPlane.distanceToPoint(bounds.center)-radius*2;
+        mirror.pixels=Math.max(mirror.pixels,mirrorFocal*radius/Math.max(.01,depth));
         mirror.ink.setXYZW(mirrorInk++,t,pulse,spin,power);
+      }
       root.matrixWorld.toArray(frames.array,slot*16);
     }
     finish(direct,frontCount,frontInk);finish(mirror,mirrorCount,mirrorInk);
@@ -731,13 +753,14 @@ export function makeOrrery(scene,u,onCross){
       wave.ready=wave.moving=false;wave.age=10;
       for(const ring of rings){ring.armed=true;ring.burst=0}
     },
-    update(dt,camera){
+    update(dt,camera,screenHeight,mirrorHeight){
       camera.updateMatrixWorld();
       frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
       wave.time+=dt;wave.age+=dt;
       const traveled=wave.previous.distanceToSquared(u.feet.value);
       wave.moving=wave.ready&&dt>0&&traveled>1e-12&&traveled<64;
-      for(const bank of banks)if(bank.update(dt,frustum,wave))onCross();
+      const focal=.5*camera.projectionMatrix.elements[5];
+      for(const bank of banks)if(bank.update(dt,frustum,wave,screenHeight*focal,mirrorHeight*focal))onCross();
       wave.previous.copy(u.feet.value);wave.ready=true;
     },
     pick(ray,limit){

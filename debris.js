@@ -1,5 +1,26 @@
 import * as THREE from './vendor/three.module.js';
 
+// The stone shader derives its flat normal from the fragment position.
+// Identical corners can share a vertex even across a hard edge. Keep the
+// original triangle soup for support tests and picking.
+function indexedStone(position){
+  const vertices=[],index=[],seen=new Map();
+  for(let i=0;i<position.count;i++){
+    const x=position.getX(i),y=position.getY(i),z=position.getZ(i);
+    const key=x+','+y+','+z;
+    let slot=seen.get(key);
+    if(slot===undefined){
+      slot=vertices.length/3;
+      seen.set(key,slot);
+      vertices.push(x,y,z);
+    }
+    index.push(slot);
+  }
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+  return geometry.setIndex(index);
+}
+
 export function cosmos(scene,u) {
   let state=659412;
   const random=()=>((state=Math.imul(1664525,state)+1013904223>>>0)/4294967296);
@@ -158,8 +179,8 @@ export function cosmos(scene,u) {
   const helper=new THREE.Object3D();
   const meshes=[],batches=[],stones=[],platforms=[];
   const supports=new Map();
-  for(let k=0;k<6;k++){
-    const g=new THREE.IcosahedronGeometry(1,k<2?3:1);
+  function fracture(k,detail){
+    const g=new THREE.IcosahedronGeometry(1,detail);
     const attr=g.attributes.position;
     for(let i=0;i<attr.count;i++){
       const x=attr.getX(i),y=attr.getY(i),z=attr.getZ(i);
@@ -167,6 +188,19 @@ export function cosmos(scene,u) {
       attr.setXYZ(i,(x+y*.16)*r,y*r,z*r);
     }
     g.computeBoundingSphere();
+    return g;
+  }
+  function batchFor(g,count){
+    const batch=new THREE.InstancedMesh(indexedStone(g.attributes.position),stone,count);
+    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    batch.frustumCulled=false;batch.layers.enable(1);
+    batch.name='悬岩';
+    batches.push(batch);
+    scene.add(batch);
+    return batch;
+  }
+  for(let k=0;k<6;k++){
+    const g=fracture(k,k<2?3:1);
     const selected=masses.filter((_,i)=>i%6===k);
     const mesh=new THREE.InstancedMesh(g,stone,selected.length);
     const byId=new Map();
@@ -187,13 +221,12 @@ export function cosmos(scene,u) {
       hits.length=n;
     };
     // Keep stable instance IDs for raycasts and riders. Each camera draws
-    // only a packed subset of this table; the geometry is shared.
-    const batch=new THREE.InstancedMesh(g,stone,selected.length);
-    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    batch.frustumCulled=false;batch.layers.enable(1);
-    batch.name=mesh.name='悬岩';
-    batches.push(batch);
-    scene.add(batch);
+    // only a packed subset of this table with an indexed render mesh.
+    const batch=batchFor(g,selected.length);
+    // Same fracture function and corner samples at half the subdivision.
+    // Only the two dense families need a second batch.
+    const small=k<2?batchFor(fracture(k,1),selected.length):null;
+    mesh.name=batch.name;
     meshes.push(mesh);
     selected.forEach(([x,y,z,s],i)=>{
       if(z<14 && Math.hypot(x/(22-z),(y-3.8)/(22-z)-.2)<.19){
@@ -206,7 +239,7 @@ export function cosmos(scene,u) {
       helper.scale.set(s*(.46+.37*random()),s*(.8+.6*random()),s*.72);
       helper.updateMatrix();mesh.setMatrixAt(i,helper.matrix);
       const h=x+y*.11+z*.54;
-      const item={mesh,batch,i,x,y,z,h,cx:x,cy:y,dirty:true,spin:Math.sin(h),base:helper.matrix.clone(),
+      const item={mesh,batch,small,i,x,y,z,h,cx:x,cy:y,dirty:true,spin:Math.sin(h),base:helper.matrix.clone(),
         matrix:new THREE.Matrix4(),radius:1.4*Math.max(...helper.scale.toArray())};
       stones.push(item);
       if(s>=.20){platforms.push(item);byId.set(i,item)}
@@ -241,14 +274,28 @@ export function cosmos(scene,u) {
     return s.matrix;
   }
   const frustum=new THREE.Frustum(),vp=new THREE.Matrix4(),sphere=new THREE.Sphere();
-  function prepareView(camera){
+  const resolution=new THREE.Vector2();
+  function prepareView(renderer,camera){
     frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    const target=renderer.getRenderTarget();
+    const height=target?target.height:renderer.getDrawingBufferSize(resolution).y;
+    const focal=height*.5*camera.projectionMatrix.elements[5];
+    const reflection=!camera.layers.isEnabled(0);
+    const key=reflection?'smallMirror':'smallMain',limit=reflection?4:2;
+    const view=camera.matrixWorldInverse.elements;
     for(const batch of batches)batch.count=0;
     for(const s of stones){
       sphere.center.set(s.cx,s.cy,s.z);
       sphere.radius=s.radius;
       if(sphere.center.y+s.radius< -6.5||!frustum.intersectsSphere(sphere))continue;
-      s.batch.setMatrixAt(s.batch.count++,transform(s));
+      let batch=s.batch;
+      if(s.small){
+        const depth=-(view[2]*s.cx+view[6]*s.cy+view[10]*s.z+view[14]);
+        const pixels=s.radius*focal/Math.max(.01,depth-s.radius);
+        s[key]=pixels<limit*(s[key]?1:.8);
+        if(s[key])batch=s.small;
+      }
+      batch.setMatrixAt(batch.count++,transform(s));
     }
     for(const batch of batches){
       batch.visible=batch.count>0;
@@ -303,7 +350,7 @@ export function cosmos(scene,u) {
   scene.onBeforeRender=function(renderer,world,camera){
     before.apply(this,arguments);
     update();
-    prepareView(camera);
+    prepareView(renderer,camera);
   };
   return {floor,platform,meshes,update};
 }
@@ -311,7 +358,15 @@ export function cosmos(scene,u) {
 // Intermittent threads of hot dust travel in tilted orbits. Different
 // inclinations give each thread a near and a far side during transit.
 function filaments(scene,u){
-  const geo=new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1,1,60,1));
+  // Retain the original closely spaced samples around the bright head,
+  // then interpolate the long, gently curved tail with longer spans.
+  const segments=24;
+  const geo=new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1,1,segments,1));
+  for(let i=0;i<=segments;i++){
+    const t=i<=6?i/60:.1+(i-6)/20;
+    geo.attributes.uv.setX(i,t);
+    geo.attributes.uv.setX(i+segments+1,t);
+  }
   const count=142,phase=new Float32Array(4*count);
   let seed=31576;
   const rnd=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);

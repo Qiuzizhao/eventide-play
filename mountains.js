@@ -77,6 +77,8 @@ function relief(){
 // steep sightlines, so the coastline stays continuous from a flying camera.
 export const coastalAir=`
   uniform float terrainMix;
+  uniform mat3 chapterGrade;
+  vec3 grade(vec3 v){return chapterGrade*v;}
   vec3 airLight(float dusk){
     return mix(vec3(.995,.747,.516),vec3(.265,.354,.434),pow(dusk,.48));
   }
@@ -86,13 +88,16 @@ export const coastalAir=`
   // Sample suspended ribbons ahead of the surface, so haze can cross
   // ravines without painting a fixed contour line around each summit.
   float valleyCloud(vec3 q,vec2 drift){
+    // The shore mask is exactly zero over open water. Avoid both dependent
+    // noise fetches and the density calculation there.
+    float shore=texture2D(coast,coastCoord(q.xz),2.).g;
+    if(shore>=.94)return 0.;
     vec2 uv=q.xz*vec2(.023,.037)+drift;
     vec2 shape=texture2D(noiseMap,(uv+.5)/256.).rg-.5;
     float tendril=texture2D(noiseMap,(uv*3.7+shape+drift)/256.).g-.5;
     float level=q.y-9.-shape.x*11.-tendril*3.;
     float thickness=5.+shape.y*5.;
     float coverage=smoothstep(-.35,.34,shape.y+tendril*.50+.1);
-    float shore=texture2D(coast,coastCoord(q.xz),2.).g;
     return exp(-abs(level)/thickness)*coverage*(1.-smoothstep(.0,.94,shore));
   }
   vec4 coastalVeil(vec3 p,vec3 eye,float time){
@@ -243,7 +248,7 @@ export function makeMountains(scene,u){
   }
   const mat=new THREE.ShaderMaterial({
     transparent:true,depthWrite:true,
-    uniforms:{terrainMix:u.terrainMix,feet:u.feet,eyePosition:u.eyePosition,mood:u.mood,t:u.t,noiseMap:u.noiseMap,coast:u.coast},
+    uniforms:{terrainMix:u.terrainMix,feet:u.feet,eyePosition:u.eyePosition,chapterGrade:u.chapterGrade,t:u.t,noiseMap:u.noiseMap,coast:u.coast},
     vertexShader:`
       attribute vec3 weather;
       varying vec3 p, n;
@@ -257,19 +262,11 @@ export function makeMountains(scene,u){
       varying vec3 light;
       uniform sampler2D noiseMap,coast;
       ${coastalAir}
-      uniform vec4 mood;
       uniform float t;
       uniform vec3 eyePosition,feet;
       vec2 noise(vec2 uv){return texture2D(noiseMap,(uv+.5)/256.).rg-.5;}
       vec2 stone(vec3 q,vec3 w){
         return w.x*noise(q.zy)+w.y*noise(q.xz)+w.z*noise(q.xy);
-      }
-      vec3 grade(vec3 v){
-        float lum=dot(v,vec3(.3,.52,.18));
-        vec3 c=mix(v,vec3(v.b*.82,v.g*1.12+v.r*.12,v.r*1.1+v.b*.22),mood.x);
-        c=mix(c,vec3(v.r*1.04+lum*.11,v.g*.52,v.b*.6+v.r*.05),mood.y);
-        c=mix(c,vec3(.32,.53,.79)*lum*.57+v*.12,mood.z);
-        return mix(c,v*vec3(1.15,1.03,.98)+lum*vec3(.22,.14,.13),mood.w);
       }
       void main(){
         float reveal=terrainMix;
@@ -321,6 +318,7 @@ export function makeMountains(scene,u){
         col+=vec3(.36,.43,.47)*exp(-abs(runup)/spread)*(.48+flake.x)*light.y*.16/spread;
         vec4 veil=coastalVeil(p,eyePosition,t);
         col=mix(col,veil.rgb,veil.a);
+        #ifndef SOLID_RIDGE
         // Feather only the part of a steep outcrop between eye and cloak.
         // This makes a crossing legible even on an oblique downhill traverse.
         // Project the traveler's height onto the plane perpendicular to
@@ -339,6 +337,7 @@ export function makeMountains(scene,u){
         float occluder=smoothstep(.38,1.06,front)*smoothstep(.07,.34,p.y-feet.y);
         reveal*=mix(1.,open,occluder);
         if(reveal<.002)discard;
+        #endif
         gl_FragColor=vec4(grade(col),reveal);
       }`
   });
@@ -346,6 +345,7 @@ export function makeMountains(scene,u){
   // fragments. Preserve the original blended pass along the camera boom
   // and throughout the opening dissolve.
   const solid=new THREE.ShaderMaterial({
+    defines:{SOLID_RIDGE:1},
     uniforms:mat.uniforms,vertexShader:mat.vertexShader,fragmentShader:mat.fragmentShader
   });
   const horizon=new Float32Array(samples.length);

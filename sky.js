@@ -1,6 +1,21 @@
 import * as THREE from './vendor/three.module.js';
 import {coastalAir} from './mountains.js';
 
+// Each chapter's colour transform is linear in the original RGB. Evaluate
+// the three basis colours once per frame, including during chapter fades.
+function chapterMatrix(matrix,{x,y,z,w}){
+  const a=matrix.elements, mix=THREE.MathUtils.lerp;
+  for(let i=0;i<3;i++){
+    const r=+(i===0),g=+(i===1),b=+(i===2),lum=.30*r+.52*g+.18*b;
+    let R=mix(r,b*.82,x),G=mix(g,g*1.12+r*.12,x),B=mix(b,r*1.1+b*.22,x);
+    R=mix(R,r*1.04+lum*.11,y);G=mix(G,g*.52,y);B=mix(B,b*.6+r*.05,y);
+    R=mix(R,.32*lum*.57+r*.12,z);G=mix(G,.53*lum*.57+g*.12,z);B=mix(B,.79*lum*.57+b*.12,z);
+    a[i*3]=mix(R,r*1.15+lum*.22,w);
+    a[i*3+1]=mix(G,g*1.03+lum*.14,w);
+    a[i*3+2]=mix(B,b*.98+lum*.13,w);
+  }
+}
+
 // A periodic directional wave spectrum, baked once. Integer wave numbers
 // close the tile exactly. The two slope channels are analytic derivatives
 // of the same waves as the elevation and compression channels.
@@ -45,6 +60,7 @@ export async function makeSky(shared) {
   tex.generateMipmaps = tex.needsUpdate = true;
   shared.noiseMap={value:tex};
   shared.coast={value:null};
+  shared.chapterGrade={value:new THREE.Matrix3()};
   // The same fronts that throw up the spray also bend the ocean mesh.
   shared.tides={value:Array.from({length:6},()=>new THREE.Vector4())};
   const mirror=new THREE.PerspectiveCamera(), target=new THREE.WebGLRenderTarget(768,432,{
@@ -105,23 +121,15 @@ export async function makeSky(shared) {
       a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);
     }
     float gauss(float d){return exp(-d*d);}
-    vec3 grade(vec3 v) {
-      float lum=dot(v,vec3(.3,.52,.18));
-      vec3 c = mix(v,vec3(v.b*.82,v.g*1.12+v.r*.12,v.r*1.1+v.b*.22),mood.x);
-      c = mix(c,vec3(v.r*1.04+lum*.11,v.g*.52,v.b*.6+v.r*.05),mood.y);
-      c = mix(c,vec3(.32,.53,.79)*lum*.57+v*.12,mood.z);
-      return mix(c,v*vec3(1.15,1.03,.98)+lum*vec3(.22,.14,.13),mood.w);
-    }
-    // Camera-facing basis of the event horizon.
-    vec3 gravity(vec3 ray,vec3 backdrop,mat4 basis) {
-      float front=dot(ray,basis[2].xyz);
-      if(front<basis[3].y)return backdrop;
-      vec2 p=vec2(dot(ray,basis[0].xyz),dot(ray,basis[1].xyz))/(front*basis[3].x);
-      float r=length(p);
-      if(r>=6.5)return backdrop;
+    vec3 coronaLight(vec2 p,float r,float lensing){
+      // The texture ends at |q.y| < 1.48. Leave ample room for lensing,
+      // noise and the belt displacement before rejecting a ray.
+      // Adjacent reflected rays can diverge sharply across wave crests.
+      // Keep their implicit mip derivatives continuous.
+      #ifndef OCEAN
+        if(abs(p.y)>1.75)return vec3(0.);
+      #endif
       float a=atan(p.y,p.x);
-      float k=1.-smoothstep(2.,6.5,r);
-      float lensing=gauss((r-1.)*1.9);
       float spin=(.026+.045*warp)*sin(3.*a+t*.42)+.014*sin(6.*a-t*.28);
       float belt=gauss((p.y+.32)*5.);
       vec2 q=rotation(spin*lensing*(1.-belt))*p;
@@ -137,7 +145,18 @@ export async function makeSky(shared) {
       float edge=smoothstep(0.,.082,min(uv.y,1.-uv.y))*smoothstep(0.,.105,min(uv.x,1.-uv.x));
       vec3 flame=texture2D(corona,uv).rgb*edge;
       float flicker=.96+.12*stream.x+.14*noise2(vec2(p.x*4.+t*.57,r*12.)).r;
-      flame*=flicker*(1.+.22*warp);
+      return flame*(flicker*(1.+.22*warp));
+    }
+    // Camera-facing basis of the event horizon.
+    vec3 gravity(vec3 ray,vec3 backdrop,mat4 basis) {
+      float front=dot(ray,basis[2].xyz);
+      if(front<basis[3].y)return backdrop;
+      vec2 p=vec2(dot(ray,basis[0].xyz),dot(ray,basis[1].xyz))/(front*basis[3].x);
+      float r=length(p);
+      if(r>=6.5)return backdrop;
+      float k=1.-smoothstep(2.,6.5,r);
+      float lensing=gauss((r-1.)*1.9);
+      vec3 flame=coronaLight(p,r,lensing);
       float nd=abs(r-1.);
       float line=gauss((p.y+.33)*5.)*exp(-abs(p.x)*.61);
       float halo=(.185*exp(-2.9*nd)+.052*exp(-.79*nd)+.16*line);
@@ -149,11 +168,16 @@ export async function makeSky(shared) {
       float mask=smoothstep(.969,1.05,r);
       vec3 base=mix(core,backdrop*(1.-.52*lensing),mask);
       // The fourth chapter leaves a cold, still photon ring. The fifth ignites its core.
-      vec3 ice=vec3(.67,.84,1.)*(.82*gauss(nd*96.)+.082*exp(-5.*nd)+.04/(.18+r));
-      emission=mix(grade(emission),ice+flame.b*vec3(.15,.26,.38),mood.z);
-      vec3 dawn=vec3(1.,.89,.66)*(1.21/(.61+r*r)+.36*exp(-.4*r));
-      emission=mix(emission,dawn+flame*.29,mood.w);
-      base+=mood.w*(1.-mask)*vec3(.68,.53,.31);
+      emission=grade(emission);
+      if(mood.z>.000001){
+        vec3 ice=vec3(.67,.84,1.)*(.82*gauss(nd*96.)+.082*exp(-5.*nd)+.04/(.18+r));
+        emission=mix(emission,ice+flame.b*vec3(.15,.26,.38),mood.z);
+      }
+      if(mood.w>.000001){
+        vec3 dawn=vec3(1.,.89,.66)*(1.21/(.61+r*r)+.36*exp(-.4*r));
+        emission=mix(emission,dawn+flame*.29,mood.w);
+        base+=mood.w*(1.-mask)*vec3(.68,.53,.31);
+      }
       if(warp>0.)emission+=vec3(1.,.77,.48)*(.44*gauss((r-1.-warp*2.5)*22.)+.18*exp(-.6*r))*warp;
       return mix(backdrop,base+emission,k*mix(smoothstep(-.016,.065,ray.y),1.,basis[3].z));
     }
@@ -250,7 +274,8 @@ export async function makeSky(shared) {
       vec3 deep=vec3(.009,.081,.119)+vec3(.011,.058,.061)*(.42+current.x);
       vec3 body=mix(deep,vec3(.047,.342,.349),shelf);
       body*=max(.38,1.+1.13*crest+.63*slope.y);
-      float grazing=pow(1.-facing,4.);
+      float grazing2=(1.-facing)*(1.-facing);
+      float grazing=grazing2*grazing2;
       float fresnel=min(.94,.235+.62*grazing+.22*imprint);
       vec3 oceanTint=mix(grade(body),body*vec3(.52,1.27,1.63),mood.x);
       vec3 sea=mix(oceanTint,reflection*vec3(.90,.97,1.),fresnel);
@@ -260,7 +285,7 @@ export async function makeSky(shared) {
       float shine=pow(alignment,420.)*.58+pow(alignment,4100.)*2.55;
       float glow=pow(alignment,39.)*.19;
       vec3 light=grade(vec3(1.,.74,.39));
-      sea+=light*(shine+glow)*(.37+.63*sqrt(grazing))*(1.-image.a*coverage);
+      sea+=light*(shine+glow)*(.37+.63*grazing2)*(1.-image.a*coverage);
       // The lit side of a steepening wave transmits more blue-green light.
       float ridge=max(0.,crest+.77*slope.y+.26*chop.a+.21*ripple.a+.13);
       vec3 scatter=mix(grade(vec3(.027,.165,.19)),vec3(.033,.223,.313),mood.x);
@@ -452,7 +477,15 @@ export async function makeSky(shared) {
   }
   const previousEye=new THREE.Vector3(),previousRotation=new THREE.Quaternion();
   let lastMirror=-Infinity;
+  function setMirrorBudget(limited){
+    const width=limited?576:768;
+    if(target.width===width)return;
+    target.setSize(width,width*9/16);
+    // The new texture has no previous frame to reproject.
+    lastMirror=-Infinity;
+  }
   const reflect=(renderer,scene,camera,now,allowReuse)=>{
+    chapterMatrix(shared.chapterGrade.value,shared.mood.value);
     camera.updateMatrixWorld();
     const altitude=shared.altitude.value;
     core.set(0,3.8+460*Math.sin(altitude),22-460*Math.cos(altitude));
@@ -559,5 +592,5 @@ export async function makeSky(shared) {
       }`
   }));
   disk.frustumCulled=false;disk.renderOrder=3;sky.add(disk);
-  return {sky,sea,reflect,mirrorHeight:target.height};
+  return {sky,sea,reflect,setMirrorBudget,get mirrorHeight(){return target.height}};
 }

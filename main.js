@@ -37,6 +37,7 @@ function cancelInput(){
 }
 function interrupt(){
   cancelInput();
+  sampleTime=frames=slowWindows=fastWindows=0;
   score.setActive(false);
 }
 const moods=[0,0,0,0,0];
@@ -234,9 +235,38 @@ function resize(){
   const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
   camera.aspect=u.aspect.value=w/h;
   u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(3200000/(w*h)))*perf;
-  renderer.setPixelRatio(u.dpr.value);renderer.setSize(w,h,false);
+  // Set size and pixel ratio together to avoid allocating a second canvas
+  // at the old dimensions on a high-DPI display.
+  renderer.setDrawingBufferSize(w,h,u.dpr.value);
 }
-let sampleTime=0,frames=0,underLoad=false;
+let sampleTime=0,frames=0,underLoad=false,slowWindows=0,fastWindows=0;
+function tuneFrameBudget(real){
+  // Exclude a single long stall (e.g. shader compilation) from the decision.
+  sampleTime+=Math.min(real,.10);
+  frames++;
+  if(sampleTime<1.2)return;
+  const fps=frames/sampleTime;
+  sampleTime=frames=0;
+  slowWindows=fps<39?slowWindows+1:0;
+  fastWindows=fps>54?fastWindows+1:0;
+  if(fps<48)underLoad=true;
+  else if(fastWindows>=3)underLoad=false;
+
+  // Reduce the reflected pass first. Keep the full main view at 40 fps,
+  // and preserve MSAA, wave detail and bloom even at the lowest tier.
+  let next=perf;
+  if(fps<29.5){
+    next=Math.max(.58,perf*clamp(Math.sqrt(fps/38),.80,.92));
+  }else if(slowWindows>=2&&perf>.88){
+    next=Math.max(.88,perf*.94);
+    slowWindows=0;
+  }else if(fastWindows>=2&&fastWindows%2===0&&perf<1){
+    next=Math.min(1,perf+.06);
+    if(next>.985)next=1;
+  }
+  if(next!==perf){perf=next;resize()}
+  atmosphere.setMirrorBudget(underLoad||perf<1);
+}
 const chargeRing=$('.charge'),powerMeter=$('#power');
 const eyeAtStart=new THREE.Vector3(0,3.8,22.);
 const blend=(a,b,c,d,e)=>a*moods[0]+b*moods[1]+c*moods[2]+d*moods[3]+e*moods[4];
@@ -250,17 +280,7 @@ function animate(now){
   if(!active&&!dirty&&moods[index]>.999999&&flash+warp<.00001&&u.pulse.value===0
     &&Math.abs(aimX-yaw)+Math.abs(aimY-pitch)+Math.abs(aimZ-zoom)+Math.abs(mx-px)+Math.abs(my-py)<.000001)return;
   dirty=active;
-  if(active&&real<.5&&real>0&&now>2200){
-    sampleTime+=real;frames++;
-    if(sampleTime>2.8){
-      const fps=frames/sampleTime;sampleTime=0;frames=0;
-      // Use observed frame times, including on systems where WebGL
-      // conceals the adapter model. Avoid oscillation near the threshold.
-      underLoad=fps<48||(underLoad&&fps<56);
-      const newPerf=clamp(perf*(fps<31?.84:fps>54?1.045:1),.58,1);
-      if(Math.abs(perf-newPerf)>.014){perf=newPerf;resize()}
-    }
-  }
+  if(active&&real<.5&&real>0&&now>900)tuneFrameBudget(real);
   if(charge||hold){
     hold=charge&&active?clamp((now-anchor.start-240)/1500,0,1):0;
     chargeRing.style.opacity=hold>0?1:0;

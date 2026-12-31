@@ -191,6 +191,7 @@ function shockFronts(scene,shared){
 
 export function makeRadiance(renderer,scene,u,reduced){
   const full=new THREE.WebGLRenderTarget(1,1,{resolveDepthBuffer:false,samples:matchMedia('(pointer:coarse)').matches?0:2});
+  const gl=renderer.getContext(),discardDepth=[gl.DEPTH_ATTACHMENT];
   const buffers=[4,9,21].map(()=>new THREE.WebGLRenderTarget(1,1,{depthBuffer:false}));
   const resolution=new THREE.Vector2(),point=new THREE.Vector3();
   const shared={...u,seconds:value(0),flowTime:value(0),drive:value(0),impulse:value(0),ageFx:value(5),
@@ -202,8 +203,13 @@ export function makeRadiance(renderer,scene,u,reduced){
   const blur=shader(filter,{source:value(null),extract:value(0),stepUV:value(new THREE.Vector2())});
   const finish=shader(composite,{...shared,frame:value(full.texture),closeGlow:value(buffers[0].texture),
     haze:value(buffers[1].texture),halo:value(buffers[2].texture)});
-  const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),finish);
-  quad.frustumCulled=false;screen.add(quad);
+  // One oversized triangle covers each post-process target without a
+  // shared diagonal. All four passes overwrite the entire destination.
+  const triangle=new THREE.BufferGeometry();
+  triangle.setAttribute('position',new THREE.Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+  triangle.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,2,0,0,2],2));
+  const pass=new THREE.Mesh(triangle,finish);
+  pass.frustumCulled=false;screen.add(pass);
   let nextPulse=0,last=0,force=0,gate=0;
   return {
     reset(){
@@ -249,7 +255,12 @@ export function makeRadiance(renderer,scene,u,reduced){
       point.copy(explorer.position);point.y+=.82;point.project(camera);
       shared.center.value.set(.5+.5*point.x,clamp(.5+.5*point.y,.14,.85));
       renderer.setRenderTarget(full);renderer.render(scene,camera);
-      quad.material=blur;
+      // Only resolved colour is sampled below. A tile-based GPU can
+      // discard depth instead of writing it back to shared memory.
+      gl.invalidateFramebuffer(gl.DRAW_FRAMEBUFFER,discardDepth);
+      const clear=renderer.autoClear;
+      renderer.autoClear=false;
+      pass.material=blur;
       let previous=full;
       for(const buf of buffers){
         blur.uniforms.extract.value=previous===full?1:0;
@@ -257,7 +268,8 @@ export function makeRadiance(renderer,scene,u,reduced){
         blur.uniforms.stepUV.value.set(.85/buf.width,.85/buf.height);
         renderer.setRenderTarget(buf);renderer.render(screen,eye);previous=buf;
       }
-      quad.material=finish;renderer.setRenderTarget(null);renderer.render(screen,eye);
+      pass.material=finish;renderer.setRenderTarget(null);renderer.render(screen,eye);
+      renderer.autoClear=clear;
     }
   };
 }

@@ -281,7 +281,7 @@ export function cosmos(scene,u) {
     const height=target?target.height:renderer.getDrawingBufferSize(resolution).y;
     const focal=height*.5*camera.projectionMatrix.elements[5];
     const reflection=!camera.layers.isEnabled(0);
-    const key=reflection?'smallMirror':'smallMain',limit=reflection?4:2;
+    const key=reflection?'smallMirror':'smallMain',limit=u.lite.value?(reflection?9:5):reflection?4:2;
     const view=camera.matrixWorldInverse.elements;
     for(const batch of batches)batch.count=0;
     for(const s of stones){

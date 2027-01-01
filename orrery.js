@@ -471,6 +471,42 @@ function strokesInView(planes,poses,slot,radiiSq,reflected){
   return true;
 }
 
+// Far dials still spin on five independently tilted planes. Integrate
+// subpixel ink once into a mipmapped mask, keeping the emissive colour,
+// pulse and moving glints live. Use padded cells to isolate adjacent mips.
+function distantInk(strokes){
+  const tile=256,canvas=document.createElement('canvas');
+  canvas.width=3*tile;canvas.height=2*tile;
+  const ctx=canvas.getContext('2d');
+  ctx.globalCompositeOperation='lighter';
+  const vertices=[],uv=[],indices=[],p=strokes.position.array,w=strokes.stroke.array;
+  const scales=[];
+  for(let layer=0;layer<5;layer++){
+    const r=Math.sqrt(strokes.radiiSq[layer])*1.13;
+    scales.push(.5*tile/r);
+    for(const y of [-1,1])for(const x of [-1,1]){
+      vertices.push(x*r,y*r,layer);
+      uv.push((layer%3+.5+.5*x)/3,(Math.floor(layer/3)+.5+.5*y)/2,-1);
+    }
+    const j=4*layer;
+    indices.push(j,j+1,j+2,j+2,j+1,j+3);
+  }
+  // The two pairs of vertices in each quad are the stroke endpoints.
+  for(let i=0;i<p.length;i+=12){
+    const layer=p[i+2],k=scales[layer],x=(layer%3+.5)*tile,y=(Math.floor(layer/3)+.5)*tile;
+    ctx.beginPath();
+    ctx.moveTo(x+(p[i]+p[i+3])*.5*k,y+(p[i+1]+p[i+4])*.5*k);
+    ctx.lineTo(x+(p[i+6]+p[i+9])*.5*k,y+(p[i+7]+p[i+10])*.5*k);
+    ctx.lineWidth=Math.max(.01,(w[i+1]+w[i+7]+.004)*k);
+    ctx.strokeStyle='rgba(255,255,255,'+Math.min(1,w[i+2]*.72)+')';
+    ctx.stroke();
+  }
+  const mask=new THREE.CanvasTexture(canvas);
+  mask.flipY=false;
+  return {mask,position:new THREE.Float32BufferAttribute(vertices,3),
+    stroke:new THREE.Float32BufferAttribute(uv,3),index:new THREE.Uint16BufferAttribute(indices,1)};
+}
+
 function engravedGold(uniforms,count){
   return new THREE.ShaderMaterial({...transparent,uniforms,blending:THREE.AdditiveBlending,
     vertexShader:`
@@ -490,6 +526,7 @@ function engravedGold(uniforms,count){
         gl_Position=projectionMatrix*p;
       }`,
     fragmentShader:`
+      uniform sampler2D inkMap;
       varying vec3 marks;
       varying vec2 planar;
       varying float fade;
@@ -503,7 +540,12 @@ function engravedGold(uniforms,count){
         float a=atan(planar.y,planar.x);
         float glint=pow(.5+.5*cos(4.*a-2.5*clock+length(planar)*2.),7.);
         float heat=.78+.17*sin(a*5.+clock*2.1)+.37*glint+.34*pulse;
-        float alpha=(cover+aura)*marks.z*heat*fade*(.87+.14*sin(11.*a+clock*2.1));
+        #ifdef INK_MASK
+          float ink=texture2D(inkMap,marks.xy).a*1.62;
+        #else
+          float ink=(cover+aura)*marks.z;
+        #endif
+        float alpha=ink*heat*fade*(.87+.14*sin(11.*a+clock*2.1));
         gl_FragColor=vec4(fire(.37+.51*glint+.27*pulse),alpha*1.24*settings.w);
       }`
   });
@@ -568,6 +610,7 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
   // Share the same vertex buffers between both views at each scale.
   const fine=strokes,far=mergeStrokes(markings(kind,lead?24:10,side));
   const distant=mergeStrokes(markings(kind,lead?14:7,side));
+  const stamp=distantInk(fine);
   const fire=lightField(uniforms);
   // The sea and main camera use different instance lists. Only the small
   // pose/state buffers are per-view; the engraved vertices are shared.
@@ -581,19 +624,22 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
     const field=new THREE.InstancedMesh(plane,fire,count);
     field.name='火环';field.renderOrder=4;
     field.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    const levels=[fine,far,distant].map(data=>{
+    const levels=[fine,far,distant,stamp].map(data=>{
       const g=new THREE.InstancedBufferGeometry();
       g.setAttribute('position',data.position);
       g.setAttribute('stroke',data.stroke);
       g.setIndex(data.index);g.setAttribute('sealData',ink);
       return g;
     });
-    const marks=new THREE.Mesh(levels[0],engravedGold({...uniforms,poses:{value:poses}},count));
+    const gold=engravedGold({...uniforms,poses:{value:poses}},count);
+    const mask=engravedGold({...gold.uniforms,inkMap:{value:stamp.mask}},count);
+    mask.defines={INK_MASK:1};
+    const marks=new THREE.Mesh(levels[0],gold);
     marks.name='时轮刻纹';marks.renderOrder=6;
     for(const mesh of [field,marks]){
       mesh.frustumCulled=false;mesh.layers.set(layer);scene.add(mesh);
     }
-    return {state,ink,poses,field,marks,levels,lod:0,pixels:0};
+    return {state,ink,poses,field,marks,gold,mask,levels,lod:0,pixels:0};
   }
   const direct=view(0),mirror=view(1);
   const perSeal=lead?2500:430,sparks=sparkStream(uniforms,count,perSeal);
@@ -618,7 +664,9 @@ function sealBank(scene,u,layout,lead,side,kind='clock'){
     // both boundaries so hovering on a threshold cannot cause flicker.
     const mid=lead?335:72,low=lead?115:32;
     const size=view.pixels;
-    view.lod=size>mid*(view.lod===0?.85:1)?0:size>low*(view.lod<2?.85:1)?1:2;
+    const useMask=u.lite.value&&size<(view===mirror?100:66)*(view.lod===3?1:.85);
+    view.lod=useMask?3:size>mid*(view.lod===0?.85:1)?0:size>low*(view.lod<2?.85:1)?1:2;
+    view.marks.material=useMask?view.mask:view.gold;
     view.marks.geometry=view.levels[view.lod];
     view.field.visible=n>0;view.marks.visible=engraved>0;
     view.field.count=n;view.marks.geometry.instanceCount=engraved;

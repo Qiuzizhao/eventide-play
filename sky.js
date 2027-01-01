@@ -101,7 +101,8 @@ export async function makeSky(shared) {
     #ifdef OCEAN
       varying vec3 surfacePoint;
       varying vec2 crestSlope;
-      uniform sampler2D reflected,spectrum;
+      uniform sampler2D reflected,spectrum,skyLight;
+      uniform bool lite;
       uniform mat4 reflectVP;
     #else
       varying vec2 screen;
@@ -220,7 +221,16 @@ export async function makeSky(shared) {
       clearSky+=mix(vapor,.09*behind.x,smoothstep(2.38,3.03,az));
       return grade(mix(painted,clearSky,skyWeight));
     }
-    #ifdef OCEAN
+    #ifdef SKY_LIGHT
+    // The reflection needs radiance from all directions, including the
+    // half sphere outside the screen. Pack HDR into a filterable RGBA8 map.
+    void main(){
+      vec2 angle=(screen+vec2(0.,1.))*vec2(PI,.25*PI);
+      vec3 ray=vec3(sin(angle.x)*cos(angle.y),sin(angle.y),-cos(angle.x)*cos(angle.y));
+      vec3 c=gravity(ray,atmosphere(ray),seaFrame);
+      gl_FragColor=vec4(sqrt(clamp(c*.25,0.,1.)),1.);
+    }
+    #elif defined(OCEAN)
     vec3 water(vec3 d){
       vec2 p=surfacePoint.xz;
       float travel=length(surfacePoint-cameraPosition),down=max(.0,-d.y);
@@ -254,7 +264,14 @@ export async function makeSky(shared) {
       float facing=clamp(dot(-d,normal),.0,1.);
       vec3 rd=reflect(d,normal);
       rd.y=abs(rd.y);
-      vec3 reflection=gravity(rd,atmosphere(rd),seaFrame);
+      vec3 reflection;
+      if(lite){
+        vec2 angle=vec2(.5+atan(rd.x,-rd.z)*(.5/PI),asin(min(1.,rd.y))*(2./PI));
+        vec3 packedLight=texture2D(skyLight,angle).rgb;
+        reflection=packedLight*packedLight*4.;
+      }else{
+        reflection=gravity(rd,atmosphere(rd),seaFrame);
+      }
       // Reproject in camera space so the ripples also work looking sideways.
       vec3 flatRay=vec3(d.x,-d.y,d.z);
       vec4 m=reflectVP*vec4(mix(flatRay,rd,.255-.214*imprint),0.);
@@ -349,6 +366,13 @@ export async function makeSky(shared) {
   sky.renderOrder=1;
   // A graduated ocean grid gives sub-metre spacing near the camera while
   // the outermost band reaches past the horizon. Actual waves write depth.
+  const lightMap=new THREE.WebGLRenderTarget(768,192,{depthBuffer:false,wrapS:THREE.RepeatWrapping});
+  const dome=new THREE.Mesh(sky.geometry,new THREE.ShaderMaterial({
+    uniforms:mat.uniforms,defines:{SKY_LIGHT:1},depthTest:false,depthWrite:false,
+    vertexShader:mat.vertexShader,fragmentShader:mat.fragmentShader
+  }));
+  dome.frustumCulled=false;
+  mat.uniforms.skyLight={value:lightMap.texture};
   const seaMat=new THREE.ShaderMaterial({
     uniforms:mat.uniforms,defines:{OCEAN:1},side:THREE.DoubleSide,
     fragmentShader:mat.fragmentShader,
@@ -477,12 +501,15 @@ export async function makeSky(shared) {
   }
   const previousEye=new THREE.Vector3(),previousRotation=new THREE.Quaternion();
   let lastMirror=-Infinity,previousReveal=0;
+  let lastLight=-Infinity,lastReveal=-1;
+  const lightEye=new THREE.Vector3();
+  function invalidate(){lastLight=lastMirror=-Infinity}
   function setMirrorBudget(limited,lite=false){
-    const width=lite?480:limited?576:768;
+    const width=lite?384:limited?576:768;
     if(target.width===width)return;
     target.setSize(width,width*9/16);
     // The new texture has no previous frame to reproject.
-    lastMirror=-Infinity;
+    invalidate();
   }
   const reflect=(renderer,scene,camera,now,idle,tracking)=>{
     chapterMatrix(shared.chapterGrade.value,shared.mood.value);
@@ -500,9 +527,21 @@ export async function makeSky(shared) {
     if(!sea.visible){lastMirror=-Infinity;return}
     seaEye.copy(camera.position);seaEye.y=-13-seaEye.y;
     eclipseFrame(seaFrame,seaEye);
+    // A rotation cannot invalidate this world-space lookup. Refresh on
+    // transitions, parallax and changes to the painted coastline. Water
+    // normals, sun glints and the directly visible sky animate every frame.
+    if(shared.lite.value&&(!tracking||now-lastLight>=66||
+        lightEye.distanceToSquared(seaEye)>Math.min(2.25,distanceSq*.000009)||
+        Math.abs(lastReveal-shared.terrainMix.value)>.002)){
+      renderer.setRenderTarget(lightMap);
+      renderer.render(dome,camera);
+      renderer.setRenderTarget(null);
+      lightEye.copy(seaEye);lastLight=now;lastReveal=shared.terrainMix.value;
+    }
     // reflectVP stays paired with its last rendered texture. The water
     // shader projects this frame's world-space reflection rays through it.
-    // Limit parallax near the shoreline and never skip consecutive frames.
+    // Cap reuse by elapsed time and accumulated parallax. At 60 Hz
+    // a steady camera draws the mirror once every three frames.
     if((idle||tracking)&&now-lastMirror<=(tracking?42:34)&&shared.pulse.value===0){
       const delta=camera.position.distanceToSquared(previousEye);
       const facing=Math.abs(camera.quaternion.dot(previousRotation));
@@ -511,7 +550,7 @@ export async function makeSky(shared) {
       const glide=tracking&&facing>.999998&&Math.abs(a[0]-b[0])<.001&&Math.abs(a[5]-b[5])<.001&&
         Math.abs(camera.position.y-previousEye.y)<.065&&delta<(camera.position.y>15?2.56:.25)&&
         Math.abs(previousReveal-shared.terrainMix.value)<.001;
-      if(still||glide){lastMirror=-Infinity;return}
+      if(still||glide){if(!tracking)lastMirror=-Infinity;return}
     }
     previousReveal=shared.terrainMix.value;
     previousEye.copy(camera.position);
@@ -596,5 +635,5 @@ export async function makeSky(shared) {
       }`
   }));
   disk.frustumCulled=false;disk.renderOrder=3;sky.add(disk);
-  return {sky,sea,reflect,setMirrorBudget,get mirrorHeight(){return target.height}};
+  return {sky,sea,reflect,invalidate,setMirrorBudget,get mirrorHeight(){return target.height}};
 }

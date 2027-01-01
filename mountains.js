@@ -463,9 +463,14 @@ export function makeMountains(scene,u){
       if(lo>hi){mesh.visible=false;continue}
       while(hi>lo&&!view.intersectsBox(bands[hi].box))hi--;
       const data=mesh.userData;
-      if(!camera.layers.isEnabled(0)){
-        data.distant=box.distanceToPoint(camera.position)>(data.distant?105:125);
-        if(data.distant){
+      // Use the stitched index stream for distant terrain on the lite
+      // path. Never simplify an occupied tile or change its collision mesh.
+      const reflection=!camera.layers.isEnabled(0);
+      if(reflection||u.lite.value){
+        const key=reflection?'distant':'distantMain';
+        const limit=reflection?(u.lite.value?70:125):210;
+        data[key]=box.distanceToPoint(camera.position)>limit-(data[key]?20:0);
+        if(data[key]){
           mesh.geometry=data.mirror;
           mesh.geometry.setDrawRange(bands[lo].mirrorStart,bands[hi].mirrorEnd-bands[lo].mirrorStart);
           continue;

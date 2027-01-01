@@ -20,8 +20,14 @@ const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 // the first frame on high-DPI laptops, before any timings are available.
 const preferLite=new URLSearchParams(location.search).get('quality')==='lite';
 let lite=preferLite;
+// Optional local telemetry. No network requests.
+const monitor=new URLSearchParams(location.search).has('stats')?document.createElement('output'):null;
+if(monitor){
+  monitor.style.cssText='position:fixed;bottom:10px;left:10px;z-index:20;pointer-events:none;font:12px/1.6 monospace;color:#fff;background:#061320cf;padding:2px 9px;border-radius:4px';
+  document.body.append(monitor);
+}
 const value=v=>({value:v});
-const u={terrainMix:value(0),eyePosition:value(new THREE.Vector3()),feet:value(new THREE.Vector3()),t:value(0),aspect:value(1),lens:value(1),dpr:value(1),warp:value(0),pulse:value(0),age:value(5),
+const u={lite:value(lite),terrainMix:value(0),eyePosition:value(new THREE.Vector3()),feet:value(new THREE.Vector3()),t:value(0),aspect:value(1),lens:value(1),dpr:value(1),warp:value(0),pulse:value(0),age:value(5),
   hit:value(new THREE.Vector2()),mood:value(new THREE.Vector4(0,0,0,0)),scale:value(.162),slant:value(.14),altitude:value(.2)};
 let index=0,playing=true,phase=0,time=1,hold=0,last=performance.now(),warp=0,flash=0;
 const ZOOM_FAR=-.75,ZOOM_NEAR=1.35;
@@ -42,6 +48,7 @@ function cancelInput(){
 function interrupt(){
   cancelInput();
   sampleTime=frames=slowWindows=fastWindows=0;
+  meterStarted=false;meterTime=meterFrames=meterPeak=0;
   score.setActive(false);
 }
 const moods=[0,0,0,0,0];
@@ -225,7 +232,7 @@ canvas.addEventListener('webglcontextrestored',()=>{
   requestAnimationFrame(()=>{
     if(!renderer||renderer.getContext().isContextLost())return;
     contextLost=false;last=performance.now();
-    if(camera&&radiance){resize();document.body.classList.add('ready')}
+    if(camera&&radiance){atmosphere.invalidate();resize();document.body.classList.add('ready')}
   });
 });
 canvas.addEventListener('wheel',e=>{
@@ -238,60 +245,74 @@ function resize(){
   dirty=true;
   const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
   camera.aspect=u.aspect.value=w/h;
-  const pixels=lite?1440000:3200000;
-  u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(pixels/(w*h)))*perf;
+  const pixels=lite?1440000*perf*perf:3200000;
+  u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(pixels/(w*h)));
   // Set size and pixel ratio together to avoid allocating a second canvas
   // at the old dimensions on a high-DPI display.
   renderer.setDrawingBufferSize(w,h,u.dpr.value);
 }
 let sampleTime=0,frames=0,underLoad=false,slowWindows=0,fastWindows=0;
-let probeTime=-Infinity,retryDelay=6000;
+let meterStarted=false,meterTime=0,meterFrames=0,meterPeak=0;
+function reportFrame(seconds){
+  // Start after the first browser callback, excluding initial shader compilation.
+  if(!meterStarted){meterStarted=true;return}
+  meterTime+=seconds;meterFrames++;meterPeak=Math.max(meterPeak,seconds);
+  if(meterTime<1)return;
+  monitor.textContent=(meterFrames/meterTime).toFixed(1)+' FPS · '+canvas.width+'×'+canvas.height+' · 最慢帧 '+(meterPeak*1000).toFixed(1)+' ms';
+  meterTime=meterFrames=meterPeak=0;
+}
+// Target 60 Hz. Start at 720p on a large laptop display. Scale the
+// pixel budget, never the native DPR of an already smaller display.
+const budgets=[.5,.56,.63,.71,.8,.9,1];
+let tier=4,probeTime=-Infinity,retryDelay=8000;
 function setLite(enabled){
-  lite=enabled;
+  lite=u.lite.value=enabled;
   radiance.setLite(lite);
   atmosphere.setMirrorBudget(underLoad||lite,lite);
   slowWindows=fastWindows=0;
-  perf=1;
+  tier=4;
+  perf=lite?budgets[tier]:1;
   resize();
 }
 function tuneFrameBudget(real){
-  // Exclude a single long stall (e.g. shader compilation) from the decision.
-  sampleTime+=Math.min(real,.10);
+  sampleTime+=Math.min(real,.05);
   frames++;
-  if(sampleTime<1.2)return;
+  if(sampleTime<.80)return;
   const fps=frames/sampleTime;
   sampleTime=frames=0;
-  slowWindows=fps<43?slowWindows+1:0;
-  fastWindows=fps>54?fastWindows+1:0;
-  if(fps<48)underLoad=true;
-  else if(fastWindows>=3)underLoad=false;
-
-  // A failed attempt to restore full quality extends the next cooldown.
-  // A 60 Hz laptop near the crossover should not oscillate between modes.
-  if(!lite&&(fps<31||slowWindows>=2)){
-    if(last-probeTime<5000)retryDelay=Math.min(60000,retryDelay*2);
-    setLite(true);
-    return;
-  }
-  if(lite&&!preferLite&&perf===1&&fastWindows*1200>=retryDelay){
+  slowWindows=fps<57.5?slowWindows+1:0;
+  fastWindows=fps>=59?fastWindows+1:0;
+  const strained=fps<49||slowWindows>=2;
+  if(strained){
+    underLoad=true;
+    if(last-probeTime<4000){
+      retryDelay=Math.min(120000,retryDelay*2);
+      probeTime=-Infinity;
+    }
+    if(!lite){setLite(true);return}
+    // Skip tiers that would render exactly the same native image.
+    const native=innerWidth*innerHeight*Math.min(devicePixelRatio,1.85)**2;
+    let next=Math.max(0,tier-(fps<36?2:1));
+    while(next>0&&1440000*budgets[next]**2>=native)next--;
+    if(next===tier||1440000*budgets[next]**2>=native)return;
+    tier=next;
+  }else{
+    if(fastWindows>=3)underLoad=false;
+    if(!lite){atmosphere.setMirrorBudget(underLoad);return}
+    // Probe conservatively on vsync-capped displays. Avoid a continuous
+    // cycle of reallocations when a faster tier just misses 60 Hz.
+    if(fastWindows*.8<(fps>=72&&retryDelay===8000?2.4:retryDelay/1000))return;
+    if(tier===budgets.length-1){
+      if(!preferLite){probeTime=last;setLite(false)}
+      return;
+    }
+    if(canvas.width>=Math.floor(innerWidth*Math.min(devicePixelRatio,1.85))){tier=budgets.length-1;perf=1;return}
     probeTime=last;
-    setLite(false);
-    return;
+    tier++;
   }
-  if(!lite){atmosphere.setMirrorBudget(underLoad);return}
-  // Ease down towards 720p under pressure. A stable 30 Hz presentation
-  // interval is not by itself a reason to keep shrinking the image.
-  let next=perf;
-  if(fps<29.5){
-    next=Math.max(.65,perf*clamp(Math.sqrt(fps/40),.80,.92));
-  }else if(slowWindows>=2&&perf>.8){
-    next=Math.max(.8,perf*.9);
-    slowWindows=0;
-  }else if(fastWindows>=2&&fastWindows%2===0&&perf<1){
-    next=Math.min(1,perf+.06);
-    if(next>.985){next=1;fastWindows=0}
-  }
-  if(next!==perf){perf=next;resize()}
+  slowWindows=fastWindows=0;
+  perf=budgets[tier];
+  resize();
 }
 const chargeRing=$('.charge'),powerMeter=$('#power');
 const eyeAtStart=new THREE.Vector3(0,3.8,22.);
@@ -306,6 +327,7 @@ function animate(now){
   if(!active&&!dirty&&moods[index]>.999999&&flash+warp<.00001&&u.pulse.value===0
     &&Math.abs(aimX-yaw)+Math.abs(aimY-pitch)+Math.abs(aimZ-zoom)+Math.abs(mx-px)+Math.abs(my-py)<.000001)return;
   dirty=active;
+  if(monitor&&active&&real>0&&document.body.classList.contains('ready'))reportFrame(real);
   if(active&&real<.5&&real>0&&now>900)tuneFrameBudget(real);
   if(charge||hold){
     hold=charge&&active?clamp((now-anchor.start-240)/1500,0,1):0;

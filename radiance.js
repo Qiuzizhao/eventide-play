@@ -34,10 +34,27 @@ const composite=`
   uniform float aspect, drive, impulse, ageFx, threshold, crossing;
   uniform vec2 center;
   uniform vec4 mood;
+  uniform vec2 pixel;
+  uniform bool lite;
+  // In the bandwidth-limited path filter only high-contrast diagonals,
+  // along their tangent. Preserve isolated sparks and the grain of the sea.
+  vec3 sampleScene(vec2 uv){
+    vec3 c=texture2D(frame,uv).rgb;
+    if(!lite)return c;
+    vec3 l=texture2D(frame,uv-vec2(pixel.x,0.)).rgb;
+    vec3 r=texture2D(frame,uv+vec2(pixel.x,0.)).rgb;
+    vec3 b=texture2D(frame,uv-vec2(0.,pixel.y)).rgb;
+    vec3 t=texture2D(frame,uv+vec2(0.,pixel.y)).rgb;
+    vec2 g=abs(vec2(luminance(r-l),luminance(t-b)));
+    float hi=max(g.x,g.y),lo=min(g.x,g.y);
+    float amount=.52*smoothstep(.045,.19,lo)*lo/max(.001,hi);
+    vec3 along=mix(l+r,t+b,g.x/max(.001,g.x+g.y));
+    return mix(c,along*.5,amount);
+  }
   void main(){
     // No radial sampling or distance field when the impulse has faded.
     if(drive+impulse+threshold+crossing<.000001){
-      vec3 base=texture2D(frame,st).rgb;
+      vec3 base=sampleScene(st);
       vec3 glow=texture2D(closeGlow,st).rgb*.18+texture2D(haze,st).rgb*.26+texture2D(halo,st).rgb*.38;
       gl_FragColor=vec4(base+glow*.58*(1.-base),1.);
       return;
@@ -52,10 +69,15 @@ const composite=`
     float motion=side*drive;
     vec2 q=st-offset*(bend+.009*motion*d);
     vec2 stride=offset*(.009*motion+.014*front);
-    vec3 c=texture2D(frame,q).rgb;
+    vec3 c=sampleScene(q);
     if(motion+front>.012){
-      vec3 smear=(texture2D(frame,q-stride).rgb+texture2D(frame,q-2.*stride).rgb
-        +texture2D(frame,q-3.*stride).rgb+texture2D(frame,q-4.*stride).rgb)*.25;
+      vec3 smear;
+      if(lite){
+        smear=(texture2D(frame,q-1.5*stride).rgb+texture2D(frame,q-3.5*stride).rgb)*.5;
+      }else{
+        smear=(texture2D(frame,q-stride).rgb+texture2D(frame,q-2.*stride).rgb
+          +texture2D(frame,q-3.*stride).rgb+texture2D(frame,q-4.*stride).rgb)*.25;
+      }
       c=mix(c,smear,min(.58,.46*motion+.37*front));
       c.r=mix(c.r,texture2D(frame,q+stride*.33).r,.39);
       c.b=mix(c.b,texture2D(frame,q-stride*.33).b,.36);
@@ -190,7 +212,8 @@ function shockFronts(scene,shared){
 }
 
 export function makeRadiance(renderer,scene,u,reduced){
-  const full=new THREE.WebGLRenderTarget(1,1,{resolveDepthBuffer:false,samples:matchMedia('(pointer:coarse)').matches?0:2});
+  const samples=matchMedia('(pointer:coarse)').matches?0:2;
+  const full=new THREE.WebGLRenderTarget(1,1,{resolveDepthBuffer:false,samples});
   const gl=renderer.getContext(),discardDepth=[gl.DEPTH_ATTACHMENT];
   const buffers=[4,9,21].map(()=>new THREE.WebGLRenderTarget(1,1,{depthBuffer:false}));
   const resolution=new THREE.Vector2(),point=new THREE.Vector3();
@@ -201,7 +224,7 @@ export function makeRadiance(renderer,scene,u,reduced){
   const screen=new THREE.Scene(),eye=new THREE.Camera();
   const shader=(fragmentShader,uniforms)=>new THREE.ShaderMaterial({vertexShader,fragmentShader,uniforms,depthTest:false,depthWrite:false});
   const blur=shader(filter,{source:value(null),extract:value(0),stepUV:value(new THREE.Vector2())});
-  const finish=shader(composite,{...shared,frame:value(full.texture),closeGlow:value(buffers[0].texture),
+  const finish=shader(composite,{...shared,lite:value(false),pixel:value(new THREE.Vector2()),frame:value(full.texture),closeGlow:value(buffers[0].texture),
     haze:value(buffers[1].texture),halo:value(buffers[2].texture)});
   // One oversized triangle covers each post-process target without a
   // shared diagonal. All four passes overwrite the entire destination.
@@ -212,6 +235,15 @@ export function makeRadiance(renderer,scene,u,reduced){
   pass.frustumCulled=false;screen.add(pass);
   let nextPulse=0,last=0,force=0,gate=0;
   return {
+    setLite(enabled){
+      finish.uniforms.lite.value=enabled;
+      const next=enabled?0:samples;
+      if(full.samples===next)return;
+      // Release the multisample attachments before allocating the new
+      // target, even if its dimensions happen to stay the same.
+      full.dispose();
+      full.samples=next;
+    },
     reset(){
       nextPulse=force=gate=0;last=null;
       shared.drive.value=shared.impulse.value=shared.crossing.value=shared.threshold.value=0;
@@ -226,6 +258,7 @@ export function makeRadiance(renderer,scene,u,reduced){
       const {x:w,y:h}=resolution;
       if(full.width!==w||full.height!==h){
         full.setSize(w,h);
+        finish.uniforms.pixel.value.set(1/w,1/h);
         buffers.forEach((v,i)=>v.setSize(Math.ceil(w/[4,9,21][i]),Math.ceil(h/[4,9,21][i])));
       }
       const speed=explorer.velocity.length();

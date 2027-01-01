@@ -476,15 +476,15 @@ export async function makeSky(shared) {
     return grid.drawRange.count>0;
   }
   const previousEye=new THREE.Vector3(),previousRotation=new THREE.Quaternion();
-  let lastMirror=-Infinity;
-  function setMirrorBudget(limited){
-    const width=limited?576:768;
+  let lastMirror=-Infinity,previousReveal=0;
+  function setMirrorBudget(limited,lite=false){
+    const width=lite?480:limited?576:768;
     if(target.width===width)return;
     target.setSize(width,width*9/16);
     // The new texture has no previous frame to reproject.
     lastMirror=-Infinity;
   }
-  const reflect=(renderer,scene,camera,now,allowReuse)=>{
+  const reflect=(renderer,scene,camera,now,idle,tracking)=>{
     chapterMatrix(shared.chapterGrade.value,shared.mood.value);
     camera.updateMatrixWorld();
     const altitude=shared.altitude.value;
@@ -500,16 +500,20 @@ export async function makeSky(shared) {
     if(!sea.visible){lastMirror=-Infinity;return}
     seaEye.copy(camera.position);seaEye.y=-13-seaEye.y;
     eclipseFrame(seaFrame,seaEye);
-    // When GPU time is scarce, a settled camera can reuse one reflection.
-    // Waves, ripples, sky and main-view animation still advance every frame.
-    // Never reuse during a camera move, zoom, impact or chapter transition.
-    if(allowReuse&&now-lastMirror<=34&&!tides&&shared.pulse.value===0&&
-       camera.position.distanceToSquared(previousEye)<1e-8&&
-       Math.abs(camera.quaternion.dot(previousRotation))>1-1e-10&&
-       camera.projectionMatrix.equals(mirror.projectionMatrix)){
-      lastMirror=-Infinity;
-      return;
+    // reflectVP stays paired with its last rendered texture. The water
+    // shader projects this frame's world-space reflection rays through it.
+    // Limit parallax near the shoreline and never skip consecutive frames.
+    if((idle||tracking)&&now-lastMirror<=(tracking?42:34)&&shared.pulse.value===0){
+      const delta=camera.position.distanceToSquared(previousEye);
+      const facing=Math.abs(camera.quaternion.dot(previousRotation));
+      const a=camera.projectionMatrix.elements,b=mirror.projectionMatrix.elements;
+      const still=idle&&!tides&&delta<1e-8&&facing>1-1e-10&&camera.projectionMatrix.equals(mirror.projectionMatrix);
+      const glide=tracking&&facing>.999998&&Math.abs(a[0]-b[0])<.001&&Math.abs(a[5]-b[5])<.001&&
+        Math.abs(camera.position.y-previousEye.y)<.065&&delta<(camera.position.y>15?2.56:.25)&&
+        Math.abs(previousReveal-shared.terrainMix.value)<.001;
+      if(still||glide){lastMirror=-Infinity;return}
     }
+    previousReveal=shared.terrainMix.value;
     previousEye.copy(camera.position);
     previousRotation.copy(camera.quaternion);
     lastMirror=now;

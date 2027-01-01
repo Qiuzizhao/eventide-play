@@ -16,6 +16,10 @@ const chapters=['日蚀之海','潮汐逆流','引力坍缩','万籁俱寂','初
 const clamp=THREE.MathUtils.clamp, damp=THREE.MathUtils.damp;
 const mobile=matchMedia('(pointer:coarse)').matches;
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+// The ordinary URL adapts automatically. The lightweight URL also bounds
+// the first frame on high-DPI laptops, before any timings are available.
+const preferLite=new URLSearchParams(location.search).get('quality')==='lite';
+let lite=preferLite;
 const value=v=>({value:v});
 const u={terrainMix:value(0),eyePosition:value(new THREE.Vector3()),feet:value(new THREE.Vector3()),t:value(0),aspect:value(1),lens:value(1),dpr:value(1),warp:value(0),pulse:value(0),age:value(5),
   hit:value(new THREE.Vector2()),mood:value(new THREE.Vector4(0,0,0,0)),scale:value(.162),slant:value(.14),altitude:value(.2)};
@@ -234,12 +238,22 @@ function resize(){
   dirty=true;
   const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
   camera.aspect=u.aspect.value=w/h;
-  u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(3200000/(w*h)))*perf;
+  const pixels=lite?1440000:3200000;
+  u.dpr.value=Math.min(devicePixelRatio,1.85,Math.sqrt(pixels/(w*h)))*perf;
   // Set size and pixel ratio together to avoid allocating a second canvas
   // at the old dimensions on a high-DPI display.
   renderer.setDrawingBufferSize(w,h,u.dpr.value);
 }
 let sampleTime=0,frames=0,underLoad=false,slowWindows=0,fastWindows=0;
+let probeTime=-Infinity,retryDelay=6000;
+function setLite(enabled){
+  lite=enabled;
+  radiance.setLite(lite);
+  atmosphere.setMirrorBudget(underLoad||lite,lite);
+  slowWindows=fastWindows=0;
+  perf=1;
+  resize();
+}
 function tuneFrameBudget(real){
   // Exclude a single long stall (e.g. shader compilation) from the decision.
   sampleTime+=Math.min(real,.10);
@@ -247,25 +261,37 @@ function tuneFrameBudget(real){
   if(sampleTime<1.2)return;
   const fps=frames/sampleTime;
   sampleTime=frames=0;
-  slowWindows=fps<39?slowWindows+1:0;
+  slowWindows=fps<43?slowWindows+1:0;
   fastWindows=fps>54?fastWindows+1:0;
   if(fps<48)underLoad=true;
   else if(fastWindows>=3)underLoad=false;
 
-  // Reduce the reflected pass first. Keep the full main view at 40 fps,
-  // and preserve MSAA, wave detail and bloom even at the lowest tier.
+  // A failed attempt to restore full quality extends the next cooldown.
+  // A 60 Hz laptop near the crossover should not oscillate between modes.
+  if(!lite&&(fps<31||slowWindows>=2)){
+    if(last-probeTime<5000)retryDelay=Math.min(60000,retryDelay*2);
+    setLite(true);
+    return;
+  }
+  if(lite&&!preferLite&&perf===1&&fastWindows*1200>=retryDelay){
+    probeTime=last;
+    setLite(false);
+    return;
+  }
+  if(!lite){atmosphere.setMirrorBudget(underLoad);return}
+  // Ease down towards 720p under pressure. A stable 30 Hz presentation
+  // interval is not by itself a reason to keep shrinking the image.
   let next=perf;
   if(fps<29.5){
-    next=Math.max(.58,perf*clamp(Math.sqrt(fps/38),.80,.92));
-  }else if(slowWindows>=2&&perf>.88){
-    next=Math.max(.88,perf*.94);
+    next=Math.max(.65,perf*clamp(Math.sqrt(fps/40),.80,.92));
+  }else if(slowWindows>=2&&perf>.8){
+    next=Math.max(.8,perf*.9);
     slowWindows=0;
   }else if(fastWindows>=2&&fastWindows%2===0&&perf<1){
     next=Math.min(1,perf+.06);
-    if(next>.985)next=1;
+    if(next>.985){next=1;fastWindows=0}
   }
   if(next!==perf){perf=next;resize()}
-  atmosphere.setMirrorBudget(underLoad||perf<1);
 }
 const chargeRing=$('.charge'),powerMeter=$('#power');
 const eyeAtStart=new THREE.Vector3(0,3.8,22.);
@@ -328,8 +354,9 @@ function animate(now){
   // The opening matte covers the entire relief. Keep its meshes pickable.
   peaks.material.visible=u.terrainMix.value>=.002;
   orrery.update(gameDt,camera,canvas.height,atmosphere.mirrorHeight);
-  const settled=active&&moods[index]>.99999&&flash+warp<.00001&&explorer.velocity.lengthSq()<.0001;
-  atmosphere.reflect(renderer,scene,camera,now,settled&&(underLoad||perf<1));
+  const stable=active&&moods[index]>.99999&&flash+warp<.00001;
+  const idle=stable&&underLoad&&explorer.velocity.lengthSq()<.0001;
+  atmosphere.reflect(renderer,scene,camera,now,idle,stable&&lite);
   radiance.render(camera,gameDt,explorer);
 }
 async function init(){
@@ -351,7 +378,7 @@ async function init(){
   });
   explorer=makeExplorer({scene,orrery,traveler,cliff,peaks,rocks,camera,score,toast,u,active:canPlay});
   radiance=makeRadiance(renderer,scene,u,reduced);
-  resize();addEventListener('resize',resize);
+  setLite(preferLite);addEventListener('resize',resize);
   moods[0]=1;select(0,true);paintPlay();
   await renderer.compileAsync(scene,camera);
   animate(performance.now());
